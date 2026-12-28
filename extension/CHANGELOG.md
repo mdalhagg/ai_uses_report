@@ -2,6 +2,11 @@
 
 All notable changes to the **AiUsesReport** extension are documented in this file.
 
+## [1.2.2] - 2026-12-29
+
+### Changed
+- Translated extension `displayName`, `description`, sidebar view name, command titles, and setting descriptions in `package.json` to English for VS Code Marketplace and Open VSX listings.
+
 ## [1.2.1] - 2026-12-29
 
 ### Changed

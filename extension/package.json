@@ -1,8 +1,8 @@
 {
   "name": "ai-uses-report",
-  "displayName": "AiUsesReport — تقرير استهلاك التوكنز والنماذج",
-  "description": "مراقبة محلية حية لمعدل استهلاك التوكنز (اليوم، أمس، 7/30/90 يوم) وجرد نماذج الذكاء الاصطناعي المكتشفة على الجهاز لـ Antigravity و T3 Code و Codex و Ollama و LM Studio.",
-  "version": "1.2.1",
+  "displayName": "AiUsesReport — AI Token Usage & Models",
+  "description": "Track local AI token usage (today, yesterday, 7/30/90 days), cache efficiency, estimated API costs, and discovered AI models for Antigravity, T3 Code, Codex, Ollama, and LM Studio.",
+  "version": "1.2.2",
   "publisher": "mdalhagg",
   "author": {
     "name": "Mohammed Alhagg"
@@ -55,32 +55,32 @@
         {
           "type": "webview",
           "id": "aiUsesReport.sidebar",
-          "name": "ملخص الاستهلاك"
+          "name": "Usage Summary"
         }
       ]
     },
     "commands": [
       {
         "command": "aiUsesReport.openDashboard",
-        "title": "فتح لوحة استهلاك التوكنز",
+        "title": "Open Token Usage Dashboard",
         "category": "AiUsesReport",
         "icon": "$(graph)"
       },
       {
         "command": "aiUsesReport.openModels",
-        "title": "عرض جميع نماذج الذكاء الاصطناعي",
+        "title": "Show All AI Models",
         "category": "AiUsesReport",
         "icon": "$(layers)"
       },
       {
         "command": "aiUsesReport.refresh",
-        "title": "تحديث الإحصائيات الآن",
+        "title": "Refresh Stats Now",
         "category": "AiUsesReport",
         "icon": "$(refresh)"
       },
       {
         "command": "aiUsesReport.exportCsv",
-        "title": "تصدير التقرير بصيغة CSV",
+        "title": "Export Report as CSV",
         "category": "AiUsesReport",
         "icon": "$(cloud-download)"
       }
@@ -106,14 +106,14 @@
           "type": "string",
           "scope": "machine",
           "default": "",
-          "description": "اختياري: مسار Python فقط للمحررات القديمة التي لا تدعم node:sqlite المدمجة (غير مطلوب في VS Code / Antigravity IDE الحديثين)."
+          "description": "Optional: Python interpreter path, only used on older editors without built-in node:sqlite (not required in modern VS Code / Antigravity IDE)."
         },
         "aiUsesReport.refreshIntervalSeconds": {
           "type": "number",
           "default": 120,
           "minimum": 0,
           "maximum": 3600,
-          "description": "فاصل التحديث التلقائي لشريط الحالة والشريط الجانبي بالثواني (0 لإيقافه)."
+          "description": "Auto-refresh interval for the status bar and sidebar summary in seconds (0 to disable)."
         },
         "aiUsesReport.statusBarMetric": {
           "type": "string",
@@ -124,13 +124,13 @@
             "calls"
           ],
           "enumDescriptions": [
-            "إجمالي التوكنز اليوم (شامل الكاش)",
-            "إدخال جديد + إخراج اليوم",
-            "التكلفة المرجعية اليوم ($)",
-            "عدد الطلبات اليوم"
+            "Total tokens today (including cache reads)",
+            "Fresh input and output tokens today",
+            "Estimated reference cost today ($)",
+            "Request count today"
           ],
           "default": "total",
-          "description": "المقياس المعروض في شريط الحالة السفلي."
+          "description": "Metric displayed in the status bar."
         },
         "aiUsesReport.defaultDays": {
           "type": "number",
@@ -141,7 +141,7 @@
             90
           ],
           "default": 30,
-          "description": "النافذة الزمنية الافتراضية عند تصدير CSV."
+          "description": "Default time window when exporting CSV from the sidebar or Command Palette."
         },
         "aiUsesReport.timezoneOffsetHours": {
           "type": [
@@ -149,7 +149,7 @@
             "null"
           ],
           "default": null,
-          "description": "فرق التوقيت عن UTC بالساعات (مثلاً 3 لتوقيت UTC+03:00)، أو null لاستخدام توقيت النظام."
+          "description": "UTC offset in hours (e.g. 3 for UTC+03:00), or null to use the system timezone."
         }
       }
     }

@@ -1,9 +1,9 @@
-## تجهيز النشر على VS Code Marketplace و Open VSX (Antigravity IDE)
+## English Marketplace Metadata (`v1.2.2`)
 
-- تغيير معرّف الناشر إلى `mdalhagg` وتحديث بيانات المتجر في `package.json` و`extension.vsixmanifest`.
-- إضافة توثيق ثنائي اللغة (العربية والإنجليزية)، ودليل الخصوصية (`PRIVACY.md`)، وسجل التغييرات (`CHANGELOG.md`)، ولقطات شاشة ببيانات تجريبية.
-- تفعيل وظائف النشر التلقائي على **VS Code Marketplace** و**Open VSX** داخل GitHub Actions (مع دعم OIDC Trusted Publishing أو `VSCE_PAT` / `OVSX_PAT`، وتخطٍّ آمن حتى تفعيل بيانات الاعتماد).
+- Translated `displayName`, `description`, sidebar view name, command titles, and setting descriptions in `extension/package.json` to English for better discoverability on **VS Code Marketplace** and **Open VSX (Antigravity IDE)**.
+- Updated command names in `extension/README.md` to match the English Command Palette entries.
+- No functional or data-format changes from `v1.2.1`.
 
-## ملاحظة الترقية من `1.2.0`
+## التحديث
 
-تغيّر معرّف الإضافة من `mohammed-local.ai-uses-report` إلى `mdalhagg.ai-uses-report`. أزل النسخة السابقة مرة واحدة ثم ثبّت `ai-uses-report-1.2.1.vsix`.
+حمّل ملف `ai-uses-report-1.2.2.vsix` وثبّته عبر `Extensions → Install from VSIX…` ثم أعد تحميل النافذة.

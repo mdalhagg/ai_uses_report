@@ -32,7 +32,7 @@ Track **Codex and Antigravity token usage** in VS Code or Antigravity IDE. Click
 ## Getting started
 
 1. Install AiUsesReport in your desktop editor. For manual installation, download the VSIX from [GitHub Releases](https://github.com/mdalhagg/ai_uses_report/releases), then choose **Extensions → Install from VSIX…**.
-2. Open the Command Palette and search for **AiUsesReport**. Choose **فتح لوحة استهلاك التوكنز** for the usage dashboard or **عرض جميع نماذج الذكاء الاصطناعي** for the inventory.
+2. Open the Command Palette and search for **AiUsesReport**. Choose **Open Token Usage Dashboard** for the usage dashboard or **Show All AI Models** for the inventory.
 3. If the dashboard is empty, check that the extension host can read your Codex or Antigravity session logs. Use **تحديث** to refresh after a new session.
 
 The extension runs in the editor's Node.js runtime with built-in SQLite. Older runtimes without SQLite use a Python fallback. Reading compressed Codex logs requires Zstandard support in the active runtime. The scanner warns when it cannot read these logs. For the fallback, Python 3.14 or newer includes Zstandard support.

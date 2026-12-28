@@ -33,14 +33,14 @@ python server.py --tz-offset 3        # تحديد فرق التوقيت عن UT
 - `start.cmd` — مشغّل Windows بنقرة واحدة
 
 ## الإضافة لـ VS Code و Antigravity IDE
-حمّل ملف `ai-uses-report-1.2.1.vsix` من صفحة [Releases](https://github.com/mdalhagg/ai_uses_report/releases) (أو ابنِه محلياً عبر `python -X utf8 extension\build_vsix.py`) ثم ثبّته. تعمل الإضافة في المحررات الحديثة دون تثبيت Python. راجع [متطلبات الإضافة](extension/README.md) و[دليل النشر على المتجرين](extension/PUBLISHING.md):
+حمّل ملف `ai-uses-report-1.2.2.vsix` من صفحة [Releases](https://github.com/mdalhagg/ai_uses_report/releases) (أو ابنِه محلياً عبر `python -X utf8 extension\build_vsix.py`) ثم ثبّته. تعمل الإضافة في المحررات الحديثة دون تثبيت Python. راجع [متطلبات الإضافة](extension/README.md) و[دليل النشر على المتجرين](extension/PUBLISHING.md):
 
 ```powershell
 # VS Code
-code --install-extension "ai-uses-report-1.2.1.vsix"
+code --install-extension "ai-uses-report-1.2.2.vsix"
 
 # Antigravity IDE
-antigravity-ide --install-extension "ai-uses-report-1.2.1.vsix"
+antigravity-ide --install-extension "ai-uses-report-1.2.2.vsix"
 ```
 
 ## دقة التقرير في 1.2.0
