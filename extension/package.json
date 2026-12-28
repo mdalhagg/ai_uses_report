@@ -1,8 +1,8 @@
 {
   "name": "ai-uses-report",
   "displayName": "AiUsesReport — تقرير استهلاك التوكنز والنماذج",
-  "description": "مراقبة محلية حية لمعدل استهلاك التوكنز (اليوم، أمس، 7/30/90 يوم) وجرد جميع نماذج الذكاء الاصطناعي على الجهاز لـ Antigravity و T3 Code و Codex و Ollama و LM Studio.",
-  "version": "1.1.0",
+  "description": "مراقبة محلية حية لمعدل استهلاك التوكنز (اليوم، أمس، 7/30/90 يوم) وجرد نماذج الذكاء الاصطناعي المكتشفة على الجهاز لـ Antigravity و T3 Code و Codex و Ollama و LM Studio.",
+  "version": "1.2.0",
   "publisher": "mohammed-local",
   "license": "MIT",
   "repository": {
@@ -94,6 +94,7 @@
       "properties": {
         "aiUsesReport.pythonPath": {
           "type": "string",
+          "scope": "machine",
           "default": "",
           "description": "اختياري: مسار Python فقط للمحررات القديمة التي لا تدعم node:sqlite المدمجة (غير مطلوب في VS Code / Antigravity IDE الحديثين)."
         },

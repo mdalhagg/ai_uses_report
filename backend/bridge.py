@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from backend.inventory import collect_device_models  # noqa: E402
-from backend.scanner import collect_report, export_csv_bytes  # noqa: E402
+from backend.scanner import PERIOD_DAYS, collect_report, export_csv_bytes  # noqa: E402
 
 
 def main() -> int:
@@ -43,6 +43,7 @@ def main() -> int:
     p_csv.add_argument("--days", type=int, default=30)
     p_csv.add_argument("--provider", choices=["all", "antigravity", "codex"], default="all")
     p_csv.add_argument("--tz", type=float, default=None)
+    p_csv.add_argument("--period", choices=tuple(PERIOD_DAYS))
 
     p_sum = sub.add_parser("summary")
     p_sum.add_argument("--tz", type=float, default=None)
@@ -57,7 +58,7 @@ def main() -> int:
             data = collect_device_models(tz_offset=args.tz)
             sys.stdout.write(json.dumps(data, ensure_ascii=False))
         elif args.cmd == "csv":
-            raw = export_csv_bytes(days=args.days, provider=args.provider, tz_offset=args.tz)
+            raw = export_csv_bytes(days=args.days, provider=args.provider, tz_offset=args.tz, period=args.period)
             sys.stdout.buffer.write(raw)
             sys.stdout.buffer.flush()
         elif args.cmd == "summary":
@@ -68,6 +69,7 @@ def main() -> int:
                 "today": data["today"],
                 "yesterday": data["yesterday"],
                 "scan_ms": data["scan_ms"],
+                "warnings": data["warnings"],
                 "periods": {
                     "today": data["periods"]["today"],
                     "yesterday": data["periods"]["yesterday"],

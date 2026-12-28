@@ -21,7 +21,7 @@ STATIC_DIR = ROOT / "static"
 sys.path.insert(0, str(ROOT))
 
 from backend.inventory import collect_device_models  # noqa: E402
-from backend.scanner import collect_report, export_csv_bytes, list_sources_status  # noqa: E402
+from backend.scanner import PERIOD_DAYS, collect_report, export_csv_bytes, list_sources_status  # noqa: E402
 
 mimetypes.add_type("application/javascript; charset=utf-8", ".js")
 mimetypes.add_type("text/css; charset=utf-8", ".css")
@@ -117,8 +117,17 @@ class ReportHandler(SimpleHTTPRequestHandler):
             if provider not in ("all", "antigravity", "codex"):
                 provider = "all"
             try:
-                body = export_csv_bytes(days=days, provider=provider, tz_offset=self.default_tz_offset)
-                fname = f"ai-usage-{provider}-{days}d.csv"
+                period = (qs.get("period") or [None])[0]
+                if period not in PERIOD_DAYS:
+                    period = None
+                tz = (qs.get("tz") or [self.default_tz_offset])[0]
+                try:
+                    tz = float(tz) if tz is not None else None
+                except ValueError:
+                    tz = self.default_tz_offset
+                body = export_csv_bytes(days=days, provider=provider, tz_offset=tz, period=period)
+                label = period or f"{max(1, min(365, days))}d"
+                fname = f"ai-usage-{provider}-{label}.csv"
                 self._send_bytes(
                     200,
                     body,

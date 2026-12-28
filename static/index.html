@@ -13,7 +13,7 @@
         <span class="brand-mark" aria-hidden="true"></span>
         <div>
           <h1 class="brand-name">AiUsesReport</h1>
-          <div class="status-line" id="statusLine">جاري التحميل...</div>
+          <div class="status-line" id="statusLine" role="status">جارٍ التحميل…</div>
         </div>
       </div>
 
@@ -66,7 +66,7 @@
 
     <div id="warnBanner" class="banner banner-warn hidden" role="status"></div>
 
-    <div id="usageView" class="view-stack">
+    <div id="usageView" class="view-stack hidden">
     <!-- Hero Telemetry Ledger Strip -->
     <section class="ledger" aria-label="ملخص الاستهلاك">
       <div class="ledger-hero">
@@ -180,8 +180,8 @@
           <p class="panel-sub" id="modelsSub">—</p>
         </div>
         <div class="panel-actions">
-          <button type="button" id="copyBtn" class="btn">نسخ ملخص</button>
-          <a id="csvLink" class="btn" href="/api/export.csv?days=30&provider=all" download>تصدير CSV</a>
+          <button type="button" id="copyBtn" class="btn" disabled>نسخ ملخص</button>
+          <a id="csvLink" class="btn" aria-disabled="true" download>تصدير CSV</a>
         </div>
       </div>
       <div class="tbl-wrap">
@@ -230,10 +230,11 @@
           <tbody id="sessionsBody"></tbody>
         </table>
       </div>
+      <button type="button" id="moreSessions" class="btn hidden" aria-controls="sessionsBody">عرض المزيد من الجلسات</button>
     </section>
 
     <footer class="foot usage-only">
-      <div>* الأسعار المرجعية محسوبة محلياً من <code>usage-model-rates.json</code> كمكافئ تقديري لأسعار API وليست فاتورة اشتراك فعلية. النماذج غير المدرجة تُعرض كـ «غير مسعّر».</div>
+      <div>* <span id="rateSources"></span>. التكلفة والتوفير تقديران لأسعار API، وليسا فاتورة اشتراك. «جزئي» يعني أن المبلغ يشمل الطلبات المسعّرة فقط.</div>
       <div id="sourcesHealth" class="sources-health"></div>
     </footer>
     </div>
@@ -259,7 +260,7 @@
         <div class="ledger-cell">
           <div class="ledger-label">مُستخدَمة في السجلات</div>
           <div class="cell-value num" id="invUsedCount">—</div>
-          <div class="cell-sub">Antigravity · Codex · Qwen</div>
+          <div class="cell-sub" id="invUsedSub">—</div>
         </div>
 
         <div class="ledger-cell">
@@ -277,10 +278,12 @@
 
       <section class="panel">
         <div class="panel-head">
-          <div class="seg" role="tablist" aria-label="تصنيف النماذج">
-            <button type="button" class="inv-tab active" data-cat="all">الكل</button>
+          <div class="seg inventory-tabs" role="group" aria-label="تصنيف النماذج">
+            <button type="button" class="inv-tab active" data-cat="all" aria-pressed="true">الكل</button>
             <button type="button" class="inv-tab" data-cat="local">محلية على القرص</button>
+            <button type="button" class="inv-tab" data-cat="missing">تعريفات بلا أوزان</button>
             <button type="button" class="inv-tab" data-cat="used">مُستخدَمة فعلياً</button>
+            <button type="button" class="inv-tab" data-cat="failed">محاولات فاشلة فقط</button>
             <button type="button" class="inv-tab" data-cat="catalog">كتالوجات الأدوات</button>
           </div>
           <div class="panel-actions inv-filters">

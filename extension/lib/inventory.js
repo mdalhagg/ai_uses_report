@@ -42,12 +42,75 @@ function priceHint(model, rateDoc) {
   return `$${(r.in * 1e6).toFixed(2)} / $${(r.out * 1e6).toFixed(2)} /M`;
 }
 
-function scanLocalWeights(offsetMin) {
+const SHARD = /^(.+?)[._-](\d+)-of-(\d+)$/i;
+const SKIP_DIRS = new Set([".git", ".venv", "node_modules", "__pycache__", "llama.cpp", "blobs", ".locks"]);
+const MIN_WEIGHT = 10 * 1024 * 1024;
+
+function modelRoots() {
+  const roots = [["LM Studio", path.join(HOME, ".lmstudio")]];
+  const hfHome = process.env.HF_HOME || path.join(HOME, ".cache", "huggingface");
+  if (process.env.HF_HUB_CACHE) roots.push(["HuggingFace", process.env.HF_HUB_CACHE]);
+  roots.push(["HuggingFace", path.join(hfHome, "hub")], ["HuggingFace", path.join(HOME, ".cache", "huggingface", "hub")]);
+  for (const entry of (process.env.AI_USES_REPORT_MODEL_DIRS || "").split(path.delimiter)) {
+    if (entry.trim()) roots.push(["Local Weights", entry.trim().replace(/^~(?=[/\\]|$)/, () => HOME)]);
+  }
+  if (process.platform === "win32") {
+    for (const drive of "CDEFG") {
+      for (const sub of ["ai", "models", "LMStudio", "GGUF"]) roots.push(["Local Weights", drive + ":\\" + sub]);
+    }
+  } else {
+    for (const sub of ["ai", "models"]) roots.push(["Local Weights", path.join(HOME, sub)]);
+  }
+  return roots;
+}
+
+function smallJson(file, limit) {
+  try {
+    if (fs.statSync(file).size <= limit) return safeReadJson(file);
+  } catch {}
+  return null;
+}
+
+function weightGroups(dir, filenames, tool) {
+  const groups = new Map();
+  const indexed = new Map();
+  for (const name of filenames) {
+    if (!/\.(safetensors|bin)\.index\.json$/i.test(name)) continue;
+    const weights = smallJson(path.join(dir, name), 8 * 1024 ** 2)?.weight_map;
+    if (!weights || typeof weights !== "object" || Array.isArray(weights)) continue;
+    const stem = path.parse(name.slice(0, -".index.json".length)).name;
+    const parts = new Set(Object.values(weights).filter((part) => typeof part === "string"));
+    for (const part of parts) indexed.set(part, { stem, total: parts.size });
+  }
+  for (const name of filenames) {
+    const file = path.join(dir, name);
+    const parsed = path.parse(name);
+    const ext = parsed.ext.toLowerCase();
+    if (!WEIGHT_EXTS.includes(ext) || (tool === "LM Studio" && ![".gguf", ".safetensors"].includes(ext))) continue;
+    const shard = SHARD.exec(parsed.name);
+    const { stem, total } = indexed.get(name) || { stem: shard ? shard[1] : parsed.name, total: shard ? Number(shard[3]) : 0 };
+    try {
+      // HF snapshots link files to their shared blob. Use the target's file identity.
+      const st = fs.statSync(file, { bigint: true });
+      const size = Number(st.size);
+      if (!st.isFile() || (!total && size < MIN_WEIGHT)) continue;
+      const id = st.ino ? String(st.dev) + ":" + st.ino : fs.realpathSync(file);
+      const key = [stem, ext, total].join("\0");
+      if (!groups.has(key)) groups.set(key, { stem, ext, total, parts: [] });
+      groups.get(key).parts.push({ file, id, size, mtime: Number(st.mtimeMs) });
+    } catch {}
+  }
+  return groups;
+}
+
+function scanLocalWeights(offsetMin, warnings) {
   const items = [];
   let diskBytesTotal = 0;
+  const seenBlobs = new Set();
+  const seenManifests = new Set();
 
-  // 1) Ollama manifests
-  const ollamaRoot = path.join(HOME, ".ollama", "models");
+  // 1) Ollama manifests (v2 and legacy); shared layers occupy disk only once.
+  const ollamaRoot = process.env.OLLAMA_MODELS || path.join(HOME, ".ollama", "models");
   const blobsDir = path.join(ollamaRoot, "blobs");
   for (const manifestRoot of [path.join(ollamaRoot, "manifests-v2"), path.join(ollamaRoot, "manifests")]) {
     if (!fs.existsSync(manifestRoot)) continue;
@@ -55,22 +118,37 @@ function scanLocalWeights(offsetMin) {
       try {
         const rel = path.relative(manifestRoot, filePath).split(path.sep);
         const modelId = rel.length >= 2 ? `${rel.slice(0, -1).join("/")}:${rel[rel.length - 1]}` : path.basename(filePath);
+        if (seenManifests.has(modelId)) continue;
         const data = JSON.parse(fs.readFileSync(filePath, "utf8"));
         const layers = Array.isArray(data.layers) ? data.layers : [];
         let declaredBytes = 0;
         let presentBytes = 0;
         let allPresent = layers.length > 0;
+        const selectedBlobs = new Map();
         for (const ly of layers) {
           declaredBytes += Number(ly.size || 0);
           const digest = String(ly.digest || "");
-          if (digest.startsWith("sha256:")) {
+          if (!/^sha256:[A-Za-z0-9_-]+$/.test(digest)) {
+            allPresent = false;
+            continue;
+          }
+          if (!selectedBlobs.has(digest)) {
             const blob = path.join(blobsDir, "sha256-" + digest.slice(7));
-            if (fs.existsSync(blob)) presentBytes += fs.statSync(blob).size;
-            else allPresent = false;
+            if (fs.existsSync(blob)) {
+              const bytes = fs.statSync(blob).size;
+              selectedBlobs.set(digest, bytes);
+              presentBytes += bytes;
+            } else allPresent = false;
           }
         }
         const onDisk = allPresent && presentBytes > 0;
-        if (onDisk) diskBytesTotal += presentBytes;
+        if (onDisk) {
+          for (const [digest, bytes] of selectedBlobs) {
+            if (!seenBlobs.has(digest)) diskBytesTotal += bytes;
+            seenBlobs.add(digest);
+          }
+        }
+        seenManifests.add(modelId);
         const sizeBytes = onDisk ? presentBytes : declaredBytes;
         const mt = fs.statSync(filePath).mtimeMs;
         items.push({
@@ -96,165 +174,103 @@ function scanLocalWeights(offsetMin) {
     }
   }
 
-  // 2) LM Studio GGUF / safetensors (> 10 MB)
-  const lmsRoot = path.join(HOME, ".lmstudio");
-  if (fs.existsSync(lmsRoot)) {
-    const seen = new Set();
-    for (const fp of walkFiles(lmsRoot, [".gguf", ".safetensors"])) {
-      let st;
-      try { st = fs.statSync(fp); } catch { continue; }
-      if (st.size < 10 * 1024 * 1024 || seen.has(fp)) continue;
-      seen.add(fp);
-      diskBytesTotal += st.size;
-      const lower = fp.toLowerCase();
-      const isBundled = lower.includes("bundled-models");
-      const isEmbed = path.basename(fp).toLowerCase().includes("embed");
-      items.push({
-        id: path.parse(fp).name,
-        name: path.basename(path.dirname(fp)) || path.parse(fp).name,
-        category: "local",
-        tool: "LM Studio",
-        status: isBundled ? "bundled" : "on_disk",
-        status_label: isBundled ? "مدمج محلياً" : "على القرص",
-        size_bytes: st.size,
-        size_label: fmtSize(st.size),
-        on_disk: true,
-        calls: 0,
-        tokens: 0,
-        last_seen: dayOfMs(st.mtimeMs, offsetMin),
-        price_label: isEmbed ? "محلي (Embedding)" : "محلي",
-        path: fp,
-        note: isEmbed ? "نموذج تضمين (Embeddings) مدمج مع LM Studio" : "نموذج محلي في LM Studio",
-      });
-    }
-  }
-
-  // 3) Standalone local model folders
-  const candidateRoots = [];
-  const seenRootLower = new Set();
-  const pushRoot = (label, dir) => {
-    const low = dir.toLowerCase();
-    if (seenRootLower.has(low)) return;
-    try {
-      if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
-        seenRootLower.add(low);
-        candidateRoots.push([label, dir]);
-      }
-    } catch {}
-  };
-
-  if (process.platform === "win32") {
-    for (const drv of ["C", "D", "E", "F", "G"]) {
-      for (const sub of ["ai", "AI", "models", "LMStudio", "GGUF"]) {
-        pushRoot("Local Weights", `${drv}:\\${sub}`);
-      }
-    }
-  } else {
-    pushRoot("Local Weights", path.join(HOME, "ai"));
-    pushRoot("Local Weights", path.join(HOME, "models"));
-  }
-  if (process.env.HF_HOME) pushRoot("HuggingFace", path.join(process.env.HF_HOME, "hub"));
-  pushRoot("HuggingFace", path.join(HOME, ".cache", "huggingface", "hub"));
-
+  // 2) Bounded discovery, including HF hub/models--org--repo/snapshots/<revision>.
   const seenDirs = new Set();
-  for (const [toolLabel, root] of candidateRoots) {
-    const checkDirs = [root];
-    try {
-      for (const ent of fs.readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-        if (ent.isDirectory() && !["llama.cpp", ".git", "__pycache__"].includes(ent.name.toLowerCase())) {
-          checkDirs.push(path.join(root, ent.name));
+  const seenGroups = new Set();
+  const seenFiles = new Set();
+  function visit(tool, dir, depth) {
+    if (seenDirs.has(dir)) return;
+    seenDirs.add(dir);
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    const filenames = entries.filter((e) => e.isFile() || e.isSymbolicLink()).map((e) => e.name).sort();
+    const groups = weightGroups(dir, filenames, tool);
+    if (groups.size) {
+      const cfg = smallJson(path.join(dir, "config.json"), 2 * 1024 ** 2) || {};
+      const hfDir = dir.split(path.sep).reverse().find((p) => p.startsWith("models--"));
+      const repo = hfDir ? hfDir.slice(8).replace(/--/g, "/") : "";
+      for (const { stem, ext, total, parts } of groups.values()) {
+        const size = parts.reduce((n, part) => n + part.size, 0);
+        const identity = [...new Set(parts.map((p) => p.id))].sort().join("\0");
+        if (size < MIN_WEIGHT || seenGroups.has(identity)) continue;
+        if (total && parts.length !== total) {
+          warnings.push("مجموعة أوزان غير مكتملة (" + parts.length + "/" + total + ") في " + tool + ".");
+          continue;
         }
-      }
-    } catch {
-      continue;
-    }
-
-    for (const dir of checkDirs) {
-      let norm;
-      try { norm = fs.realpathSync(dir).toLowerCase(); } catch { continue; }
-      if (seenDirs.has(norm)) continue;
-
-      let weights = [];
-      try {
-        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-          if (!ent.isFile()) continue;
-          const ext = path.extname(ent.name).toLowerCase();
-          if (!WEIGHT_EXTS.includes(ext)) continue;
-          const fp = path.join(dir, ent.name);
-          const st = fs.statSync(fp);
-          if (st.size >= 10 * 1024 * 1024) weights.push({ fp, ext, size: st.size, mtimeMs: st.mtimeMs });
+        seenGroups.add(identity);
+        for (const part of parts) {
+          if (!seenFiles.has(part.id)) diskBytesTotal += part.size;
+          seenFiles.add(part.id);
         }
-      } catch {
-        continue;
+        let name = stem;
+        if (groups.size === 1) {
+          name = String(cfg.model_name || repo || (["model", "pytorch_model"].includes(stem) ? path.basename(dir) : stem));
+        }
+        const bundled = tool === "LM Studio" && dir.toLowerCase().includes("bundled-models");
+        const embed = stem.toLowerCase().includes("embed");
+        let note = parts.length + " ملف أوزان (" + ext + ")";
+        if (Array.isArray(cfg.architectures) && cfg.architectures.length) note += " · " + cfg.architectures[0];
+        if (cfg.dtype) note += " · " + cfg.dtype;
+        if (fs.existsSync(path.join(dir, "llama.cpp"))) note += " · يوجد llama.cpp";
+        items.push({
+          id: name,
+          name: name.split("/").pop(),
+          category: "local",
+          tool,
+          status: bundled ? "bundled" : "on_disk",
+          status_label: bundled ? "مدمج محلياً" : "على القرص",
+          size_bytes: size,
+          size_label: fmtSize(size),
+          on_disk: true,
+          calls: 0,
+          tokens: 0,
+          last_seen: dayOfMs(parts.reduce((n, p) => Math.max(n, p.mtime), 0), offsetMin),
+          price_label: embed ? "محلي (Embedding)" : "محلي",
+          path: parts.length > 1 ? dir : parts[0].file,
+          note,
+        });
       }
-      if (!weights.length) continue;
-
-      seenDirs.add(norm);
-      const totBytes = weights.reduce((acc, w) => acc + w.size, 0);
-      diskBytesTotal += totBytes;
-
-      let modelName = path.basename(dir);
-      let archNote = `${weights.length} ملف أوزان (${weights[0].ext})`;
-      const cfg = safeReadJson(path.join(dir, "config.json"));
-      if (cfg && typeof cfg === "object") {
-        if (cfg.model_name) modelName = String(cfg.model_name);
-        const arch = Array.isArray(cfg.architectures) ? cfg.architectures[0] || "" : "";
-        const dtype = cfg.dtype || "";
-        const merged = [arch, dtype].filter(Boolean).join(" · ");
-        if (merged) archNote = merged;
-      }
-      if (fs.existsSync(path.join(dir, "llama.cpp"))) archNote += " · يوجد llama.cpp";
-      const maxMt = Math.max(...weights.map((w) => w.mtimeMs));
-
-      items.push({
-        id: modelName,
-        name: modelName.split("/").pop(),
-        category: "local",
-        tool: toolLabel,
-        status: "on_disk",
-        status_label: "على القرص",
-        size_bytes: totBytes,
-        size_label: fmtSize(totBytes),
-        on_disk: true,
-        calls: 0,
-        tokens: 0,
-        last_seen: dayOfMs(maxMt, offsetMin),
-        price_label: "محلي",
-        path: dir,
-        note: archNote,
-      });
     }
+    if (depth === 6) return;
+    const subdirs = entries.filter((e) => e.isDirectory() && !SKIP_DIRS.has(e.name.toLowerCase()));
+    for (const sub of subdirs.map((e) => e.name).sort()) visit(tool, path.join(dir, sub), depth + 1);
   }
-
+  for (const [tool, candidate] of modelRoots()) {
+    let root;
+    try { root = fs.realpathSync(candidate); } catch { continue; }
+    if (root !== path.dirname(root)) visit(tool, root, 0);
+  }
   return [items, diskBytesTotal];
 }
 
-function scanUsedModels(offsetMin, tzOffset, rateDoc) {
+function scanUsedModels(offsetMin, tzOffset, rateDoc, warnings) {
   const agg = new Map();
   const globalEnums = loadEnumMap();
 
   // 1) Historical Antigravity cache
   const cache = safeReadJson(T3_AG_CACHE);
+  if (fs.existsSync(T3_AG_CACHE) && !cache?.databases) warnings.push("تعذرت قراءة بيانات Antigravity التاريخية.");
   if (cache && cache.databases && typeof cache.databases === "object") {
     const strings = Array.isArray(cache.strings) ? cache.strings : [];
     for (const ent of Object.values(cache.databases)) {
       if (!ent || typeof ent !== "object") continue;
       const enumToName = { ...globalEnums };
-      for (const pair of ent.m || []) {
+      for (const pair of Array.isArray(ent.m) ? ent.m : []) {
         if (Array.isArray(pair) && pair.length === 2) {
           const [eid, sidx] = pair;
-          if (Number.isInteger(sidx) && sidx >= 0 && sidx < strings.length && strings[sidx]) {
+          if (Number.isInteger(eid) && Number.isInteger(sidx) && typeof strings[sidx] === "string" && strings[sidx]) {
             enumToName[eid] = strings[sidx];
           }
         }
       }
-      for (const cRec of ent.c || []) {
+      for (const cRec of Array.isArray(ent.c) ? ent.c : []) {
         if (!Array.isArray(cRec) || cRec.length < 10) continue;
         const tsMs = Number(cRec[0] || 0);
         const eid = Number(cRec[9] || 0);
-        if (eid === 0 || eid === 1050) continue;
+        if (!Number.isSafeInteger(eid) || eid === 0 || eid === 1050) continue;
         const mname = enumToName[eid] || `ag-enum-${eid}`;
         const toks = Number(cRec[3] || 0) + Number(cRec[4] || 0) + Number(cRec[5] || 0) + Number(cRec[6] || 0);
+        if (!Number.isSafeInteger(toks) || !Number.isSafeInteger(tsMs) || tsMs > 253402214400000 || tsMs < 0) continue;
         const key = `Antigravity\0${mname}`;
         let b = agg.get(key);
         if (!b) {
@@ -268,62 +284,66 @@ function scanUsedModels(offsetMin, tzOffset, rateDoc) {
     }
   }
 
-  // 2) Live Antigravity + Codex (last 90 days)
+  // 2) Model timestamps come from all events, independent of the sessions limit.
   try {
     const rep = collectReport({ days: 90, provider: "all", tzOffset });
+    for (const warning of rep.warnings || []) warnings.push(warning);
     for (const m of rep.models.window || []) {
       if (m.model === "ag-enum-0" || m.model === "ag-enum-1050") continue;
       const tool = m.provider === "antigravity" ? "Antigravity" : "Codex";
-      const key = `${tool}\0${m.model}`;
-      let lastDay = "";
-      for (const s of rep.sessions.window || []) {
-        if (s.provider === m.provider && s.models.includes(m.model)) {
-          const dm = s.days.length ? s.days[s.days.length - 1] : "";
-          if (dm > lastDay) lastDay = dm;
-        }
-      }
-      let lastMs = 0;
-      if (lastDay) {
-        const [y, mo, d] = lastDay.split("-").map(Number);
-        lastMs = Date.UTC(y, mo - 1, d) - offsetMin * 60_000;
-      }
+      const key = tool + "\0" + m.model;
       const prev = agg.get(key);
-      if (!prev || m.total_all > prev.tokens || lastMs > prev.lastMs) {
-        agg.set(key, {
-          calls: Math.max(m.calls, prev ? prev.calls : 0),
-          tokens: Math.max(m.total_all, prev ? prev.tokens : 0),
-          lastMs: Math.max(lastMs, prev ? prev.lastMs : 0),
-          errors: 0,
-          note: `آخر 90 يوم: ${m.calls} استدعاء · كاش ${m.cache_hit_pct.toFixed(1)}%`,
-        });
-      }
+      const previousDay = prev?.lastMs ? dayOfMs(prev.lastMs, offsetMin) : "";
+      agg.set(key, {
+        calls: Math.max(m.calls, prev?.calls || 0),
+        tokens: Math.max(m.total_all, prev?.tokens || 0),
+        lastSeen: m.last_seen > previousDay ? m.last_seen : previousDay,
+        errors: 0,
+        note: "آخر 90 يوم: " + m.calls + " استدعاء · كاش " + m.cache_hit_pct.toFixed(1) + "%",
+      });
     }
-  } catch {}
+  } catch {
+    warnings.push("تعذرت قراءة سجل الاستخدام الحديث.");
+  }
 
-  // 3) Qwen Code usage_record.jsonl
+  // 3) Skip only the damaged line, keeping all subsequent valid Qwen events.
+  let skipped = 0;
   try {
     if (fs.existsSync(QWEN_USAGE)) {
       for (const line of fs.readFileSync(QWEN_USAGE, "utf8").split(/\r?\n/)) {
         if (!line.trim()) continue;
-        const obj = JSON.parse(line);
-        const tsMs = Number(obj.timestamp || 0);
-        for (const [mname, md] of Object.entries(obj.models || {})) {
-          if (!md || typeof md !== "object") continue;
-          const key = `Qwen Code\0${mname}`;
-          let b = agg.get(key);
-          if (!b) {
-            b = { calls: 0, tokens: 0, lastMs: 0, errors: 0, note: "" };
-            agg.set(key, b);
-          }
-          b.calls += Number(md.requests || 0);
-          b.errors += Number(md.errors || 0);
-          b.tokens += Number(md.totalTokens || 0);
-          if (tsMs > b.lastMs) b.lastMs = tsMs;
-          b.note = b.errors ? `${b.calls} محاولة (${b.errors} خطأ)` : `${b.calls} طلب`;
+        let tsMs, counters;
+        try {
+          const obj = JSON.parse(line.trim());
+          tsMs = Number(obj.timestamp || 0);
+          if (!Number.isFinite(new Date(tsMs).getTime()) || !obj.models ||
+              typeof obj.models !== "object" || Array.isArray(obj.models)) throw new Error("invalid event");
+          counters = Object.entries(obj.models).map(([model, md]) => {
+            if (!md || typeof md !== "object" || Array.isArray(md)) throw new Error("invalid model");
+            const values = ["requests", "errors", "totalTokens"].map((key) => Number(md[key] || 0));
+            if (values.some((v) => !Number.isSafeInteger(v) || v < 0)) throw new Error("invalid counter");
+            return [model, ...values];
+          });
+        } catch {
+          skipped++;
+          continue;
+        }
+        for (const [model, requests, errors, tokens] of counters) {
+          const key = "Qwen Code\0" + model;
+          if (!agg.has(key)) agg.set(key, { calls: 0, tokens: 0, lastMs: 0, errors: 0 });
+          const b = agg.get(key);
+          b.calls += requests;
+          b.errors += errors;
+          b.tokens += tokens;
+          b.lastMs = Math.max(b.lastMs, tsMs);
+          b.note = b.errors ? b.calls + " محاولة (" + b.errors + " خطأ)" : b.calls + " طلب";
         }
       }
     }
-  } catch {}
+  } catch {
+    warnings.push("تعذرت قراءة سجل Qwen Code.");
+  }
+  if (skipped) warnings.push("تجاهلنا " + skipped + " من السطور التالفة في سجل Qwen Code.");
 
   const entries = [...agg.entries()].sort((a, b) => {
     if (b[1].tokens !== a[1].tokens) return b[1].tokens - a[1].tokens;
@@ -346,7 +366,7 @@ function scanUsedModels(offsetMin, tzOffset, rateDoc) {
       on_disk: false,
       calls: b.calls,
       tokens: b.tokens,
-      last_seen: b.lastMs ? dayOfMs(b.lastMs, offsetMin) : "",
+      last_seen: b.lastSeen || (b.lastMs ? dayOfMs(b.lastMs, offsetMin) : ""),
       price_label: priceHint(modelId, rateDoc) || "غير مسعّر",
       path: "",
       note: b.note,
@@ -491,8 +511,9 @@ function collectDeviceModels({ tzOffset = null } = {}) {
   const offsetMin = getTzOffsetMinutes(tzOffset);
   const rateDoc = loadRates();
 
-  const [localItems, diskBytesTotal] = scanLocalWeights(offsetMin);
-  const usedItems = scanUsedModels(offsetMin, tzOffset, rateDoc);
+  const warnings = [];
+  const [localItems, diskBytesTotal] = scanLocalWeights(offsetMin, warnings);
+  const usedItems = scanUsedModels(offsetMin, tzOffset, rateDoc, warnings);
   const catalogItems = scanCatalogModels(offsetMin, rateDoc);
   const tools = scanInstalledTools(offsetMin);
 
@@ -504,6 +525,7 @@ function collectDeviceModels({ tzOffset = null } = {}) {
     generated_at: formatNowStr(Date.now(), offsetMin),
     tz_label: fmtTzLabel(offsetMin),
     scan_ms: Date.now() - t0,
+    warnings,
     summary: {
       total_entries: allItems.length,
       unique_models: uniqueIds.size,
@@ -511,7 +533,9 @@ function collectDeviceModels({ tzOffset = null } = {}) {
       local_on_disk: localItems.filter((x) => x.on_disk).length,
       local_disk_bytes: diskBytesTotal,
       local_disk_label: fmtSize(diskBytesTotal),
-      used_count: usedItems.length,
+      manifest_only_count: localItems.filter((x) => x.status === "manifest_only").length,
+      used_count: usedItems.filter((x) => x.status === "used").length,
+      failed_count: usedItems.filter((x) => x.status === "used_err").length,
       catalog_count: catalogItems.length,
       tools_count: tools.length,
     },

@@ -1,6 +1,6 @@
 """
 Local LLM token usage scanner for Antigravity, T3 Code, and Codex.
-Zero external dependencies — Python stdlib only (3.15+ includes zstd).
+Zero external dependencies — Python stdlib only (3.14+ includes zstd).
 """
 
 from __future__ import annotations
@@ -10,6 +10,8 @@ import datetime
 import glob
 import io
 import json
+import math
+from functools import lru_cache
 import os
 import re
 import sqlite3
@@ -29,23 +31,10 @@ T3_AG_CACHE = T3_USERDATA / "usage-antigravity-cache-v1.json"
 T3_RATES_FILE = T3_USERDATA / "usage-model-rates.json"
 T3_STATE_DB = T3_USERDATA / "statev2.sqlite"
 
-SEED_ENUM_MAP: dict[int, str] = {
-    342: "gpt-oss-120b-medium",
-    1026: "claude-opus-4-6-thinking",
-    1035: "claude-sonnet-4-6",
-    1071: "gemini-3.6-flash",
-    1264: "gemini-3.6-flash",
-    1298: "gemini-3.7-flash",
-    1299: "gemini-3.7-flash",
-    1318: "gemini-3.8-flash",
-    1319: "gemini-3.8-flash",
-    1525: "gemini-4-hydrogen",
-    1526: "gemini-4-hydrogen",
-    1527: "gemini-4-hydrogen",
-    1528: "gemini-4-hydrogen",
-    1531: "gemini-4-hydrogen-tiered-xhigh",
-    1559: "gemini-4-helium",
-}
+SCHEMA = json.loads(Path(__file__).with_name("report-schema.json").read_text(encoding="utf-8"))
+SEED_ENUM_MAP = {int(k): v for k, v in SCHEMA["models"].items()}
+_COUNTERS = SCHEMA["codex_counters"]
+PERIOD_DAYS = SCHEMA["period_days"]
 
 MODEL_HINT_RE = re.compile(rb"(?:gemini|claude|gpt)-[a-z0-9.\-]+")
 
@@ -211,21 +200,44 @@ def load_enum_map() -> dict[int, str]:
                 if isinstance(pair, list) and len(pair) == 2:
                     eid, sidx = pair
                     if isinstance(eid, int) and isinstance(sidx, int) and 0 <= sidx < len(strings):
-                        if eid not in enum_map and strings[sidx]:
+                        if eid not in enum_map and isinstance(strings[sidx], str) and strings[sidx]:
                             enum_map[eid] = strings[sidx]
     except Exception:
         pass
     return enum_map
 
 
-def load_rates() -> dict[str, dict[str, Any]]:
-    if not T3_RATES_FILE.exists():
-        return {}
-    try:
-        with T3_RATES_FILE.open("r", encoding="utf-8", errors="replace") as f:
-            return json.load(f).get("document", {})
-    except Exception:
-        return {}
+def load_rates(sources=None, warnings=None) -> dict[str, dict[str, Any]]:
+    rates = {}
+    for name, path in (
+        ("t3", T3_RATES_FILE),
+        ("bundled", Path(__file__).with_name("rates.json")),
+        ("custom", HOME / ".ai-uses-report" / "rates.json"),
+    ):
+        if not path.exists() and name != "bundled":
+            continue
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8-sig"))["document"]
+            if not isinstance(doc, dict):
+                raise ValueError()
+            rates.update(doc)
+            if sources is not None and doc:
+                sources.append(name)
+        except (OSError, ValueError, TypeError, KeyError):
+            if warnings is not None:
+                warnings.append(f"تعذر تحميل أسعار {name}")
+    return rates
+
+
+def _rate(value):
+    if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+        try:
+            price = float(value)
+            if math.isfinite(price) and 0 <= price <= 1e12:
+                return price
+        except (ValueError, OverflowError):
+            pass
+    return None
 
 
 def resolve_rate(model: str, doc: dict[str, Any]) -> dict[str, Any] | None:
@@ -241,38 +253,41 @@ def resolve_rate(model: str, doc: dict[str, Any]) -> dict[str, Any] | None:
             candidates.extend([f"gemini/{m_stripped}", m_stripped, f"gemini/{cand}-eap"])
     for key in candidates:
         entry = doc.get(key)
-        if isinstance(entry, dict) and entry.get("input_cost_per_token") is not None:
-            return {
-                "key": key,
-                "in": float(entry.get("input_cost_per_token") or 0),
-                "cache": float(entry.get("cache_read_input_token_cost") or 0),
-                "cw": float(entry.get("cache_creation_input_token_cost") or 0),
-                "out": float(entry.get("output_cost_per_token") or 0),
-                "in_200k": entry.get("input_cost_per_token_above_200k_tokens"),
-                "cache_200k": entry.get("cache_read_input_token_cost_above_200k_tokens"),
-                "out_200k": entry.get("output_cost_per_token_above_200k_tokens"),
-            }
+        if not isinstance(entry, dict) or _rate(entry.get("input_cost_per_token")) is None:
+            continue
+        threshold = 272000 if entry.get("long_context_threshold") == 272000 else 200000
+        rate = {"key": key, "threshold": threshold, "change": entry.get("change")}
+        for name, field in (("in", "input_cost_per_token"), ("cache", "cache_read_input_token_cost"),
+                            ("cw", "cache_creation_input_token_cost"), ("out", "output_cost_per_token")):
+            rate[name] = _rate(entry.get(field))
+            rate[name + "_long"] = _rate(entry.get(f"{field}_above_{threshold // 1000}k_tokens"))
+        if rate["out"] is not None:
+            return rate
     return None
 
 
-def price_record(
-    rec: dict[str, Any],
-    rate_cache: dict[str, dict[str, Any] | None],
-    doc: dict[str, Any],
-) -> tuple[float | None, float | None]:
+def price_record(rec, rate_cache, doc):
     model = rec["model"]
     if model not in rate_cache:
         rate_cache[model] = resolve_rate(model, doc)
-    r = rate_cache[model]
-    if not r:
-        return (None, None)
-    prompt_total = rec["uncached"] + rec["cached"] + rec["cache_write"]
-    in_p = float(r["in_200k"]) if (r["in_200k"] and prompt_total > 200_000) else r["in"]
-    ca_p = float(r["cache_200k"]) if (r["cache_200k"] and prompt_total > 200_000) else r["cache"]
-    out_p = float(r["out_200k"]) if (r["out_200k"] and prompt_total > 200_000) else r["out"]
-    cost = rec["uncached"] * in_p + rec["cached"] * ca_p + rec["cache_write"] * r["cw"] + rec["output"] * out_p
-    savings = rec["cached"] * max(0.0, in_p - ca_p)
-    return (cost, savings)
+    rate = rate_cache[model]
+    if not rate:
+        return None, None
+    long = rec["uncached"] + rec["cached"] + rec["cache_write"] > rate["threshold"]
+    prices = []
+    for name, counter in (("in", "uncached"), ("cache", "cached"), ("cw", "cache_write"), ("out", "output")):
+        tier = rate[name + "_long"]
+        price = tier if long and tier is not None else rate[name]
+        if price is None and rec[counter]:
+            return None, None
+        prices.append(price or 0)
+    factor = 1
+    change = rate["change"]
+    if isinstance(change, dict) and rec["day"] >= str(change.get("from")):
+        factor = _rate(change.get("multiplier")) or 1
+    inp, cached, write, out = prices
+    cost = rec["uncached"] * inp + rec["cached"] * cached + rec["cache_write"] * write + rec["output"] * out
+    return cost * factor, rec["cached"] * max(0, inp - cached) * factor
 
 
 def load_session_titles() -> dict[str, str]:
@@ -355,103 +370,144 @@ def list_sources_status() -> list[dict[str, Any]]:
 
 # ---- Scanners ----
 
+@lru_cache(maxsize=256)
+def _ag_events(path: Path, version):
+    # SQLite may keep new rows in its WAL. Both fingerprints belong in the key.
+    events = []
+    con = sqlite3.connect(sqlite_ro_uri(path), uri=True, timeout=2.0)
+    try:
+        for (meta,) in con.execute("SELECT metadata FROM steps WHERE metadata IS NOT NULL"):
+            if not isinstance(meta, bytes):
+                continue
+            md = pb_dict(meta)
+            if 9 not in md or md[9][0][0] != 2:
+                continue
+            usage = pb_dict(md[9][0][1])
+            if not any(k in usage for k in (2, 3, 4, 5)):
+                continue
+            ts = next((ts for f in (7, 8, 32, 6, 1) if (ts := pb_ts_ms(md, f))), None)
+            if ts:
+                ids = [(k, v) for k in (11, 12, 7) if (v := pb_str(usage, k))]
+                values = tuple(pb_int(usage, k) for k in (1, 2, 5, 4, 3, 9))
+                events.append((ts, ids, values))
+        hint = None
+        if any(values[0] not in SEED_ENUM_MAP for _, _, values in events):
+            try:
+                for (b,) in con.execute("SELECT data FROM gen_metadata LIMIT 3"):
+                    if isinstance(b, bytes) and (match := MODEL_HINT_RE.search(b.lower())):
+                        hint = match[0].decode("ascii")
+                        break
+            except sqlite3.Error:
+                pass
+        return events, hint
+    finally:
+        con.close()
+
+
 def scan_antigravity(
     cutoff_day: str,
     cutoff_mtime: float,
     tz: datetime.timezone,
     enum_map: dict[int, str],
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    records: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
-    warnings: list[str] = []
-
-    for label, d in discover_antigravity_dirs():
+    records, warnings, seen = [], [], set()
+    for label, directory in discover_antigravity_dirs():
         try:
-            db_paths = sorted(d.glob("*.db"))
-        except OSError:
+            paths = sorted(path for path in directory.iterdir() if path.suffix.lower() == ".db")
+        except OSError as ex:
+            warnings.append(f"تعذرت قراءة {label} ({ex})")
             continue
-        for db_path in db_paths:
+        for path in paths:
             try:
-                wal_path = Path(str(db_path) + "-wal")
-                wal_sz = wal_path.stat().st_size if wal_path.exists() else 0
-                wal_mt = wal_path.stat().st_mtime if wal_sz > 0 else 0.0
-                if max(db_path.stat().st_mtime, wal_mt) < cutoff_mtime:
+                db = path.stat()
+                try:
+                    wal = Path(str(path) + "-wal").stat()
+                except FileNotFoundError:
+                    wal = None
+                if max(db.st_mtime, wal.st_mtime if wal and wal.st_size else 0) < cutoff_mtime:
                     continue
-            except OSError:
+                events, hint = _ag_events(path, (_fingerprint(db), _fingerprint(wal) if wal else None))
+            except (OSError, sqlite3.Error, ValueError, OverflowError) as ex:
+                warnings.append(f"تعذرت قراءة {path.name} ({ex})")
                 continue
-
-            con = None
-            try:
-                con = sqlite3.connect(sqlite_ro_uri(db_path), uri=True, timeout=2.0)
-                cur = con.cursor()
-                hints: list[str] | None = None
-                session_id = db_path.stem
-                for (meta,) in cur.execute("SELECT metadata FROM steps WHERE metadata IS NOT NULL").fetchall():
-                    md = pb_dict(meta)
-                    if 9 not in md or md[9][0][0] != 2:
-                        continue
-                    u = pb_dict(md[9][0][1])
-                    if not any(k in u for k in (2, 3, 4, 5)):
-                        continue
-                    ts_ms = (
-                        pb_ts_ms(md, 7)
-                        or pb_ts_ms(md, 8)
-                        or pb_ts_ms(md, 32)
-                        or pb_ts_ms(md, 6)
-                        or pb_ts_ms(md, 1)
-                    )
-                    if not ts_ms:
-                        continue
-                    day = day_of_ms(ts_ms, tz)
-                    if day < cutoff_day:
-                        continue
-                    rid11, rid12, rid7 = pb_str(u, 11), pb_str(u, 12), pb_str(u, 7)
-                    dids = [
-                        k for k in (
-                            f"ag:11:{rid11}" if rid11 else "",
-                            f"ag:12:{rid12}" if rid12 else "",
-                            f"ag:7:{rid7}" if rid7 else "",
-                        ) if k
-                    ]
-                    if dids and any(k in seen_ids for k in dids):
-                        continue
-                    for k in dids:
-                        seen_ids.add(k)
-
-                    enum_id = pb_int(u, 1, 0)
-                    model = enum_map.get(enum_id)
-                    if not model:
-                        if hints is None:
-                            hints = []
-                            try:
-                                for (b,) in cur.execute("SELECT data FROM gen_metadata LIMIT 3").fetchall():
-                                    if b:
-                                        hints.extend(m.decode("ascii", "ignore") for m in MODEL_HINT_RE.findall(b.lower()))
-                            except Exception:
-                                pass
-                        model = hints[0] if hints else f"ag-enum-{enum_id}"
-
-                    records.append({
-                        "provider": "antigravity",
-                        "source": label,
-                        "session": session_id,
-                        "ts_ms": ts_ms,
-                        "day": day,
-                        "hour": hour_of_ms(ts_ms, tz),
-                        "model": model,
-                        "uncached": pb_int(u, 2, 0),
-                        "cached": pb_int(u, 5, 0),
-                        "cache_write": pb_int(u, 4, 0),
-                        "output": pb_int(u, 3, 0),
-                        "reasoning": pb_int(u, 9, 0),
-                    })
-            except sqlite3.Error as ex:
-                warnings.append(f"تعذرت قراءة {db_path.name}: {ex}")
-            finally:
-                if con is not None:
-                    con.close()
-
+            for ts, ids, values in events:
+                day = day_of_ms(ts, tz)
+                if day < cutoff_day or any(k in seen for k in ids):
+                    continue
+                seen.update(ids)
+                enum, uncached, cached, cw, output, reasoning = values
+                records.append({
+                    "provider": "antigravity", "source": label, "session": path.stem,
+                    "ts_ms": ts, "day": day, "hour": hour_of_ms(ts, tz),
+                    "model": enum_map.get(enum) or hint or f"ag-enum-{enum}",
+                    "uncached": uncached, "cached": cached, "cache_write": cw,
+                    "output": output, "reasoning": reasoning,
+                })
     return records, warnings
+
+
+def _signature(usage):
+    if not isinstance(usage, dict) or not any(k in usage for k in _COUNTERS):
+        return None
+    values = tuple(usage.get(key, 0) for key in _COUNTERS)
+    if not all(type(x) is int and 0 <= x <= 2**53 - 1 for x in values):
+        raise ValueError("invalid counter")
+    return values
+
+
+@lru_cache(maxsize=256)
+def _codex_events(path: Path, version, compressed: bool):
+    # Cache only extracted counters, never conversation bodies. File identity,
+    # size and mtime are part of the key. Dedupe and day filters run afterwards.
+    events = []
+    bad = 0
+    session, model, prev = path.name, "unknown", None
+    opener = _zstd.open if compressed else open
+    with opener(path, "rt", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+                if not isinstance(obj, dict):
+                    raise ValueError()
+                pl = obj.get("payload")
+                if not isinstance(pl, dict):
+                    continue
+                if obj.get("type") == "session_meta" and isinstance(pl.get("id"), str) and pl["id"]:
+                    if session != pl["id"]:
+                        session, model, prev = pl["id"], "unknown", None
+                elif obj.get("type") == "turn_context" and isinstance(pl.get("model"), str) and pl["model"]:
+                    model = pl["model"]
+                elif obj.get("type") == "event_msg" and pl.get("type") == "token_count":
+                    info = pl.get("info")
+                    if info is None:  # rate-limit notification only
+                        continue
+                    if not isinstance(info, dict):
+                        raise ValueError()
+                    total = _signature(info.get("total_token_usage"))
+                    last = _signature(info.get("last_token_usage"))
+                    ts = iso_to_ms(obj.get("timestamp"))
+                    if not ts or ts < 0 or ts > 253402214400000 or not total or not last:
+                        raise ValueError()
+                    if total == prev:
+                        continue
+                    # A new file can start at a fork of any previous request.
+                    # Its first cumulative balance includes inherited tokens.
+                    # Charging only last_token_usage is independent of file order.
+                    delta = tuple(a - b for a, b in zip(total, prev)) if prev else last
+                    if any(x < 0 for x in delta):
+                        delta = last
+                    prev = total
+                    if any(delta[:4]):
+                        events.append((session, model, ts, total, delta))
+            except (ValueError, TypeError, OverflowError, RecursionError):
+                bad += 1
+    return events, bad
+
+
+def _fingerprint(st):
+    return (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 def scan_codex(
@@ -459,111 +515,45 @@ def scan_codex(
     cutoff_mtime: float,
     tz: datetime.timezone,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    records: list[dict[str, Any]] = []
-    seen_keys: set[tuple[str, tuple[int, ...]]] = set()
-    warnings: list[str] = []
-
-    for base in (HOME / ".codex" / "sessions", HOME / ".codex" / "archived_sessions"):
+    records, warnings, seen = [], [], set()
+    for label, directory in (("codex-sessions", "sessions"), ("codex-archived", "archived_sessions")):
+        base = HOME / ".codex" / directory
         if not base.exists():
             continue
-        for root, _, fnames in os.walk(base):
-            for fn in fnames:
-                is_zst = fn.endswith(".jsonl.zst")
-                if not (fn.endswith(".jsonl") or is_zst):
+        for root, dirs, files in os.walk(base, onerror=lambda ex: warnings.append(str(ex))):
+            dirs.sort()
+            for fn in sorted(files):
+                if not fn.endswith((".jsonl", ".jsonl.zst")):
                     continue
-                if is_zst and _zstd is None:
-                    continue
-                p = Path(root) / fn
+                path = Path(root) / fn
                 try:
-                    if p.stat().st_mtime < cutoff_mtime:
+                    stat = path.stat()
+                    if stat.st_mtime < cutoff_mtime:
                         continue
-                except OSError:
+                    compressed = fn.endswith(".zst")
+                    if compressed and _zstd is None:
+                        warnings.append(f"تعذّرت قراءة {fn} لغياب دعم zstd")
+                        continue
+                    events, bad = _codex_events(path, _fingerprint(stat), compressed)
+                except Exception as ex:
+                    # Includes EOFError and compression.zstd.ZstdError on damaged archives.
+                    warnings.append(f"تعذّرت قراءة {fn} ({type(ex).__name__})")
                     continue
-
-                model = "unknown"
-                session_id = fn
-                prev_total: tuple[int, ...] | None = None
-                try:
-                    opener = (
-                        _zstd.open(p, "rt", encoding="utf-8", errors="replace")
-                        if is_zst and _zstd is not None
-                        else p.open("r", encoding="utf-8", errors="replace")
-                    )
-                    with opener as f:
-                        for line in f:
-                            try:
-                                obj = json.loads(line)
-                            except Exception:
-                                continue
-                            t = obj.get("type")
-                            pl = obj.get("payload")
-                            if not isinstance(pl, dict):
-                                continue
-                            if t == "session_meta":
-                                session_id = pl.get("id") or session_id
-                            elif t == "turn_context" and pl.get("model"):
-                                model = str(pl["model"])
-                            elif t == "event_msg" and pl.get("type") == "token_count":
-                                info = pl.get("info")
-                                if not isinstance(info, dict):
-                                    continue
-                                tot = info.get("total_token_usage")
-                                last = info.get("last_token_usage")
-                                if not isinstance(tot, dict) or not isinstance(last, dict):
-                                    continue
-                                tot_sig = (
-                                    int(tot.get("input_tokens") or 0),
-                                    int(tot.get("cached_input_tokens") or 0),
-                                    int(tot.get("cache_write_input_tokens") or 0),
-                                    int(tot.get("output_tokens") or 0),
-                                    int(tot.get("reasoning_output_tokens") or 0),
-                                )
-                                if tot_sig == prev_total:
-                                    continue
-                                if prev_total is None:
-                                    d_in, d_ca, d_cw, d_out, d_re = tot_sig
-                                else:
-                                    d_in = tot_sig[0] - prev_total[0]
-                                    d_ca = tot_sig[1] - prev_total[1]
-                                    d_cw = tot_sig[2] - prev_total[2]
-                                    d_out = tot_sig[3] - prev_total[3]
-                                    d_re = tot_sig[4] - prev_total[4]
-                                    if d_in < 0 or d_out < 0:
-                                        d_in = int(last.get("input_tokens") or 0)
-                                        d_ca = int(last.get("cached_input_tokens") or 0)
-                                        d_cw = int(last.get("cache_write_input_tokens") or 0)
-                                        d_out = int(last.get("output_tokens") or 0)
-                                        d_re = int(last.get("reasoning_output_tokens") or 0)
-                                prev_total = tot_sig
-                                if d_in == 0 and d_ca == 0 and d_out == 0:
-                                    continue
-                                ts_ms = iso_to_ms(obj.get("timestamp"))
-                                if not ts_ms:
-                                    continue
-                                day = day_of_ms(ts_ms, tz)
-                                if day < cutoff_day:
-                                    continue
-                                ded_key = (session_id, tot_sig)
-                                if ded_key in seen_keys:
-                                    continue
-                                seen_keys.add(ded_key)
-                                records.append({
-                                    "provider": "codex",
-                                    "source": "codex-sessions",
-                                    "session": session_id,
-                                    "ts_ms": ts_ms,
-                                    "day": day,
-                                    "hour": hour_of_ms(ts_ms, tz),
-                                    "model": model,
-                                    "uncached": max(0, d_in - d_ca - d_cw),
-                                    "cached": max(0, d_ca),
-                                    "cache_write": max(0, d_cw),
-                                    "output": max(0, d_out),
-                                    "reasoning": max(0, d_re),
-                                })
-                except OSError as ex:
-                    warnings.append(f"تعذرت قراءة {fn}: {ex}")
-
+                if bad:
+                    warnings.append(f"{fn} — عدد السطور التالفة التي تم تخطيها {bad}")
+                for session, model, ts, total, delta in events:
+                    day = day_of_ms(ts, tz)
+                    key = (session, ts, total)
+                    if day < cutoff_day or key in seen:
+                        continue
+                    seen.add(key)
+                    inp, cached, cw, output, reasoning = delta
+                    records.append({
+                        "provider": "codex", "source": label, "session": session,
+                        "ts_ms": ts, "day": day, "hour": hour_of_ms(ts, tz), "model": model,
+                        "uncached": max(0, inp - cached - cw), "cached": cached,
+                        "cache_write": cw, "output": output, "reasoning": reasoning,
+                    })
     return records, warnings
 
 
@@ -607,8 +597,8 @@ def aggregate_subset(
         "fresh_io": fresh,
         "cache_hit_pct": round(c / tot_in * 100, 2) if tot_in else 0.0,
         "reas_pct": round(re_ / o * 100, 1) if o else 0.0,
-        "cost_usd": round(cost, 4),
-        "savings_usd": round(savings, 4),
+        "cost_usd": None if subset and unpriced_calls == len(subset) else round(cost, 4),
+        "savings_usd": None if subset and unpriced_calls == len(subset) else round(savings, 4),
         "unpriced_calls": unpriced_calls,
     }
 
@@ -627,7 +617,8 @@ def group_by_model(
         key=lambda x: -sum(r["uncached"] + r["cached"] + r["cache_write"] + r["output"] for r in x[1]),
     ):
         row = {"provider": pv, "model": md, **aggregate_subset(rs, rate_cache, rate_doc)}
-        row["priced"] = resolve_rate(md, rate_doc) is not None
+        row["last_seen"] = max(r["day"] for r in rs)
+        row["priced"] = row["unpriced_calls"] < row["calls"]
         out.append(row)
     return out
 
@@ -654,13 +645,13 @@ def group_sessions(
     rate_cache: dict[str, dict[str, Any] | None],
     rate_doc: dict[str, Any],
     titles: dict[str, str],
-    limit: int = 50,
+    limit: int | None = None,
 ) -> list[dict[str, Any]]:
-    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for r in subset:
-        groups.setdefault((r["provider"], r["source"], r["session"]), []).append(r)
+        groups.setdefault((r["provider"], r["session"]), []).append(r)
     out = []
-    for (pv, src, sid), rs in sorted(
+    for (pv, sid), rs in sorted(
         groups.items(),
         key=lambda x: -sum(r["uncached"] + r["cached"] + r["cache_write"] + r["output"] for r in x[1]),
     )[:limit]:
@@ -668,7 +659,7 @@ def group_sessions(
         models = sorted({r["model"] for r in rs})
         out.append({
             "provider": pv,
-            "source": src,
+            "source": rs[0]["source"],
             "session": sid[:8],
             "session_full": sid,
             "title": titles.get(sid.lower(), ""),
@@ -701,11 +692,12 @@ def collect_report(
     ).timestamp()
 
     enum_map = load_enum_map()
-    rate_doc = load_rates()
+    warnings: list[str] = []
+    rate_sources = []
+    rate_doc = load_rates(rate_sources, warnings)
     titles = load_session_titles()
 
     records: list[dict[str, Any]] = []
-    warnings: list[str] = []
     if provider in ("all", "antigravity"):
         ag_r, ag_w = scan_antigravity(cutoff_day, cutoff_mtime, tz, enum_map)
         records.extend(ag_r)
@@ -759,11 +751,11 @@ def collect_report(
                 "fresh": a["fresh_io"],
                 "output": a["output"],
                 "cost": a["cost_usd"],
+                "unpriced_calls": a["unpriced_calls"],
             })
         hourly[d] = hrs
 
-    elapsed_ms = int((time.perf_counter() - t0) * 1000)
-    return {
+    result = {
         "generated_at": now.strftime("%Y-%m-%d %H:%M:%S"),
         "tz_label": fmt_tz_label(tz),
         "provider_filter": provider,
@@ -772,8 +764,8 @@ def collect_report(
         "week_start": week_days[0],
         "window_days": days_window,
         "window_start": window_days[0],
-        "scan_ms": elapsed_ms,
         "warnings": warnings,
+        "rate_sources": rate_sources,
         "sources_status": list_sources_status(),
         "periods": periods,
         "daily": daily,
@@ -791,37 +783,27 @@ def collect_report(
             "window": group_by_source(win_recs, rate_cache, rate_doc),
         },
         "sessions": {
-            "today": group_sessions(today_recs, rate_cache, rate_doc, titles, 50),
-            "yesterday": group_sessions(yest_recs, rate_cache, rate_doc, titles, 50),
-            "week": group_sessions(week_recs, rate_cache, rate_doc, titles, 50),
-            "window": group_sessions(win_recs, rate_cache, rate_doc, titles, 50),
+            "today": group_sessions(today_recs, rate_cache, rate_doc, titles),
+            "yesterday": group_sessions(yest_recs, rate_cache, rate_doc, titles),
+            "week": group_sessions(week_recs, rate_cache, rate_doc, titles),
+            "window": group_sessions(win_recs, rate_cache, rate_doc, titles),
         },
     }
+    result["scan_ms"] = int((time.perf_counter() - t0) * 1000)
+    return result
 
 
-def export_csv_bytes(days: int = 30, provider: str = "all", tz_offset: float | None = None) -> bytes:
+def export_csv_bytes(days: int = 30, provider: str = "all", tz_offset: float | None = None,
+                     period: str | None = None) -> bytes:
+    days = PERIOD_DAYS.get(period, days)
     stats = collect_report(days=days, provider=provider, tz_offset=tz_offset)
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow([
-        "date",
-        "weekday",
-        "calls",
-        "sessions",
-        "uncached_input",
-        "cached_input",
-        "cache_write",
-        "output",
-        "reasoning",
-        "total_incl_cache",
-        "fresh_io",
-        "cache_hit_pct",
-        "antigravity_total",
-        "codex_total",
-        "estimated_cost_usd",
-        "cache_savings_usd",
-    ])
+    writer.writerow(SCHEMA["csv_header"])
     for d in stats["daily"]:
+        if period == "yesterday" and d["day"] != stats["yesterday"]:
+            continue
+        status = "unavailable" if d["cost_usd"] is None else ("partial" if d["unpriced_calls"] else "complete")
         writer.writerow([
             d["day"],
             d["wd"],
@@ -839,6 +821,7 @@ def export_csv_bytes(days: int = 30, provider: str = "all", tz_offset: float | N
             d["cx_total"],
             d["cost_usd"],
             d["savings_usd"],
+            d["unpriced_calls"], status, len(stats["warnings"]),
         ])
     # UTF-8 BOM for clean Excel opening
     return ("\ufeff" + buf.getvalue()).encode("utf-8")

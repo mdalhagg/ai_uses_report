@@ -1,24 +1,24 @@
 # AiUsesReport — إضافة VS Code و Antigravity IDE
 
-إضافة محلية بدون أي خادم مفتوح أو مكتبات خارجية، تعرض معدل استهلاك التوكنز والتكلفة المرجعية وجرد جميع نماذج الذكاء الاصطناعي على جهازك مباشرة داخل المحرر.
+إضافة محلية بدون أي خادم مفتوح أو مكتبات خارجية، تعرض معدل استهلاك التوكنز والتكلفة المرجعية وجرد نماذج الذكاء الاصطناعي المكتشفة على جهازك مباشرة داخل المحرر.
 
 ## المميزات
 - **شريط الحالة السفلي:** يعرض استهلاك اليوم حياً مع تلميح (اليوم، أمس، 7 أيام، الكاش، التكلفة المرجعية).
 - **شريط جانبي (Activity Bar):** ملخص سريع + أزرار فتح التقرير الكامل، عرض جميع النماذج، التحديث، وتصدير CSV.
 - **لوحة كاملة داخل المحرر (WebviewPanel):** نفس واجهة AiUsesReport العربية RTL (اليوم / أمس / 7 / 30 / 90 يوم، مخطط يومي، ساعات الذروة، خريطة النشاط، النماذج، أعلى الجلسات مع البحث، وجرد جميع نماذج الجهاز).
-- **أمان محلي بالكامل:** تتواصل عبر `postMessage` مع `backend/bridge.py` بدون فتح أي منفذ HTTP، وتقرأ البيانات محلياً فقط مع تجاهل مفاتيح الاعتماد.
+- **أمان محلي بالكامل:** تتواصل اللوحة عبر `postMessage` مع مضيف الإضافة دون فتح منفذ HTTP. يشغّل المحرر فحص Node.js في عامل خلفي ويتشارك طلبات الفحص المتطابقة.
 
 ## التثبيت
-حمّل ملف `ai-uses-report-1.1.0.vsix` من [GitHub Releases](https://github.com/mdalhagg/ai_uses_report/releases) ثم ثبّته:
+حمّل ملف `ai-uses-report-1.2.0.vsix` من [GitHub Releases](https://github.com/mdalhagg/ai_uses_report/releases) ثم ثبّته:
 
 ### في VS Code:
 ```powershell
-code --install-extension "ai-uses-report-1.1.0.vsix"
+code --install-extension "ai-uses-report-1.2.0.vsix"
 ```
 
 ### في Antigravity IDE:
 ```powershell
-antigravity-ide --install-extension "ai-uses-report-1.1.0.vsix"
+antigravity-ide --install-extension "ai-uses-report-1.2.0.vsix"
 ```
 
 *(يمكن أيضاً التثبيت يدوياً من `Extensions` ← `...` ← `Install from VSIX...`.)*
@@ -36,5 +36,7 @@ python -X utf8 extension\build_vsix.py
 - `aiUsesReport.timezoneOffsetHours` — فرق التوقيت عن UTC (أو `null` لتوقيت النظام).
 
 ## المتطلبات
-- **لا تحتاج تثبيت Python أو أي مكتبات خارجية!** تعمل مباشرة باستخدام محرك `Node.js` + `node:sqlite` + `zstd` المدمج داخل **VS Code** (`Node 24`) و**Antigravity IDE** (`Node 22.21+`).
-- يوجد دعم احتياطي تلقائي لـ Python فقط للمحررات القديمة جداً التي لا تتضمن `node:sqlite`.
+- تحتاج الإضافة إلى بيئة المحرر المدمجة مع `node:sqlite` للفحص الأصلي، وإلى `zstd` لقراءة سجلات Codex المضغوطة. يظهر تحذير عند تعذّر قراءة هذه السجلات.
+- إذا غاب دعم SQLite، تستخدم الإضافة Python احتياطيًا. يوصى بإصدار 3.14 أو أحدث لدعم السجلات المضغوطة.
+- تتوفر أسعار مرجعية مرفقة، ويمكن تخصيصها عبر `~/.ai-uses-report/rates.json`. توضع علامة على التكلفة الجزئية والطلبات غير المسعّرة.
+- استخدم `AI_USES_REPORT_MODEL_DIRS` لإضافة مجلدات أوزان قبل تشغيل المحرر. راجع [دليل الأسعار والمسارات](https://github.com/mdalhagg/ai_uses_report#readme).

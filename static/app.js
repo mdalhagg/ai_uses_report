@@ -36,6 +36,9 @@
     month: "window",
     quarter: "window",
   };
+  const SESSION_PAGE = 50;
+  const PROVIDERS = { all: "كل المزوّدين", codex: "Codex", antigravity: "Antigravity" };
+  const RATE_SOURCES = { bundled: "الأسعار المرفقة", t3: "T3", custom: "ملف الأسعار المحلي" };
 
   const state = {
     view: "usage", // 'usage' | 'models'
@@ -45,10 +48,11 @@
     sortBy: "share",
     sortDir: "desc",
     search: "",
+    sessionLimit: SESSION_PAGE,
     autoTimer: null,
     data: null,
-    loadedDays: 0,
-    loadedProvider: "",
+    requestId: 0,
+    loading: false,
     invData: null,
     invCat: "all",
     invTool: "all",
@@ -72,8 +76,19 @@
     return Math.round(n || 0).toLocaleString("en-US");
   }
 
-  function fmtUsd(v) {
-    return "$" + Number(v || 0).toFixed(2);
+  function estimate(row, field = "cost_usd") {
+    if (!row.calls) return "—";
+    if (row.priced === false || row.unpriced_calls >= row.calls || !Number.isFinite(row[field])) return "غير مسعّر";
+    return "$" + row[field].toFixed(2) + (row.unpriced_calls > 0 ? " (جزئي)" : "");
+  }
+
+  function pricingNote(d) {
+    const sources = (d.rate_sources || []).map((id) => RATE_SOURCES[id]).filter(Boolean);
+    return sources.length ? `تقديرات حسب ${sources.join("، ")}` : "لا تتوفر أسعار مرجعية";
+  }
+
+  function metricName() {
+    return state.mode === "total" ? "شامل الكاش" : "جديد + إخراج فقط";
   }
 
   function escapeHtml(s) {
@@ -128,7 +143,7 @@
     document.documentElement.setAttribute("data-theme", next);
     safeSetStorage("aiuses_theme", next);
     $("themeBtn").textContent = next === "dark" ? "الوضع الفاتح" : "الوضع الداكن";
-    if (state.data) renderAll();
+    renderAll();
   }
 
   function showTT(ev, html) {
@@ -149,51 +164,94 @@
     $("tooltip").classList.remove("show");
   }
 
-  async function fetchStats(force = false) {
-    const needDays = PERIOD_TO_DAYS[state.period] || 7;
-    if (!force && state.data && state.loadedDays === needDays && state.loadedProvider === state.provider) {
-      renderAll();
-      return;
+  function setLoading(loading) {
+    state.loading = loading;
+    $("refreshBtn").classList.toggle("is-loading", loading);
+    $("refreshBtn").disabled = loading;
+    const ready = !loading && state.view === "usage" && !!state.data;
+    $("copyBtn").disabled = !ready;
+    const link = $("csvLink");
+    link.setAttribute("aria-disabled", String(!ready));
+    if (ready) {
+      const params = new URLSearchParams({
+        days: state.data.window_days, provider: state.data.provider_filter, period: state.period,
+      });
+      link.href = `/api/export.csv?${params}`;
+    } else {
+      link.removeAttribute("href");
     }
+  }
 
-    const btn = $("refreshBtn");
-    btn.classList.add("is-loading");
+  async function loadView(force = false) {
+    // A cached selection must also supersede any older request still in flight.
+    const id = ++state.requestId;
+    const { view, provider, period } = state;
+    const usage = view === "usage";
+    const days = PERIOD_TO_DAYS[period];
+    if (usage && (state.data?.window_days !== days || state.data?.provider_filter !== provider)) {
+      state.data = null;
+    }
+    const cached = usage ? state.data : state.invData;
+    $("usageView").classList.toggle("hidden", !usage || !cached);
+    $("modelsView").classList.toggle("hidden", usage || !cached);
     $("errorBanner").classList.add("hidden");
-
+    $("warnBanner").classList.add("hidden");
+    hideTT();
     try {
-      const url = `/api/stats?days=${needDays}&provider=${encodeURIComponent(state.provider)}`;
-      const res = await fetch(url, { cache: "no-store" });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      if (json.error) throw new Error(json.error);
-
-      state.data = json;
-      state.loadedDays = needDays;
-      state.loadedProvider = state.provider;
-      $("csvLink").href = `/api/export.csv?days=${needDays}&provider=${encodeURIComponent(state.provider)}`;
+      if (force || !cached) {
+        setLoading(true);
+        $("statusLine").textContent = usage ? "جارٍ فحص السجلات…" : "جارٍ جرد النماذج…";
+        const url = usage ? `/api/stats?days=${days}&provider=${encodeURIComponent(provider)}` : "/api/models";
+        const res = await fetch(url, { cache: "no-store", signal: window.AbortSignal?.timeout?.(46000) });
+        if (id !== state.requestId) return;
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        if (id !== state.requestId) return;
+        if (json.error) throw new Error(json.error);
+        if (usage) {
+          if (json.window_days !== days || json.provider_filter !== provider) {
+            throw new Error("التقرير المستلم لا يطابق التصفية الحالية");
+          }
+          state.data = json;
+        } else {
+          state.invData = json;
+          updateToolOptions(json.available_tools || []);
+        }
+      }
       renderAll();
+      $(usage ? "usageView" : "modelsView").classList.remove("hidden");
     } catch (err) {
-      const hint = window.__VSCODE_THEME__
-        ? `تعذّر تحديث البيانات داخل الإضافة (${err.message}).`
-        : `تعذّر تحديث البيانات من الخادم المحلي (${err.message}). تأكد أن server.py يعمل ثم أعد المحاولة.`;
-      $("errorText").textContent = hint;
+      if (id !== state.requestId) return;
+      if (usage) state.data = null;
+      else state.invData = null;
+      $(usage ? "usageView" : "modelsView").classList.add("hidden");
+      $("warnBanner").classList.add("hidden");
+      const reason = err.name === "TimeoutError" ? "انتهت مهلة قراءة البيانات" : err.message;
+      $("errorText").textContent = `${usage ? "تعذّر تحديث الاستهلاك" : "تعذّر جرد النماذج"} (${reason}).`;
       $("errorBanner").classList.remove("hidden");
-      $("statusLine").textContent = window.__VSCODE_THEME__ ? "تعذّر التحديث" : "انقطع الاتصال بالخادم";
+      $("statusLine").textContent = "تعذّر التحديث";
     } finally {
-      btn.classList.remove("is-loading");
+      if (id === state.requestId) setLoading(false);
     }
+  }
+
+  function renderWarnings(d, period) {
+    const warnings = [...new Set(d.warnings || [])];
+    if (period?.unpriced_calls) {
+      const coverage = period.unpriced_calls === period.calls
+        ? "لا يمكن تقدير التكلفة أو التوفير لهذه الفترة."
+        : "التكلفة والتوفير يشملان الطلبات المسعّرة فقط.";
+      warnings.unshift(`${pricingNote(d)}. ${fmtInt(period.unpriced_calls)} طلب غير مسعّر. ${coverage}`);
+    }
+    $("warnBanner").textContent = warnings.join("\n");
+    $("warnBanner").classList.toggle("hidden", !warnings.length);
   }
 
   function renderStatus() {
     const d = state.data;
     $("statusLine").innerHTML = `آخر فحص <span class="num">${escapeHtml(d.generated_at)}</span> (<span class="num">${escapeHtml(d.tz_label)}</span>) — <span class="num">${d.scan_ms}ms</span>`;
-    const warnEl = $("warnBanner");
-    if (d.warnings && d.warnings.length) {
-      warnEl.textContent = `تم تخطّي ${d.warnings.length} ملف أثناء القراءة: ${d.warnings[0]}`;
-      warnEl.classList.remove("hidden");
-    } else {
-      warnEl.classList.add("hidden");
-    }
+    renderWarnings(d, d.periods[PERIOD_TO_KEY[state.period]]);
+    $("rateSources").textContent = pricingNote(d);
 
     $("sourcesHealth").innerHTML = (d.sources_status || [])
       .map(
@@ -208,9 +266,7 @@
     const pKey = PERIOD_TO_KEY[state.period];
     const p = d.periods[pKey];
     const k = state.mode === "total" ? "total_all" : "fresh_io";
-    const modeLbl = state.mode === "total" ? "شامل الكاش" : "جديد + إخراج فقط";
-
-    $("heroLabel").textContent = `${periodTitle()} — ${modeLbl}`;
+    $("heroLabel").textContent = `${periodTitle()} — ${metricName()}`;
     $("heroValue").textContent = fmtTok(p[k]);
     $("heroUnit").textContent = "توكن";
 
@@ -241,11 +297,12 @@
     $("kpiYesterdaySub").innerHTML = `<span class="num">${fmtInt(y.calls)}</span> طلب — <span class="num">${fmtTok(y[k] / Math.max(1, y.active_hours))}</span> / ساعة`;
 
     $("kpiCache").textContent = `${p.cache_hit_pct.toFixed(1)}%`;
-    $("kpiCacheSub").innerHTML = `توفير ≈ <span class="num">${fmtUsd(p.savings_usd)}</span>`;
+    $("kpiCacheSub").textContent = `التوفير التقديري ${estimate(p, "savings_usd")}`;
 
-    $("kpiCost").textContent = fmtUsd(p.cost_usd);
-    $("kpiCostSub").innerHTML =
-      p.unpriced_calls > 0 ? `<span class="num">${p.unpriced_calls}</span> طلب غير مسعّر` : "كل النماذج مسعّرة";
+    $("kpiCost").textContent = estimate(p);
+    $("kpiCostSub").textContent = p.calls
+      ? `${fmtInt(p.calls - p.unpriced_calls)} من ${fmtInt(p.calls)} طلب مسعّر`
+      : "لا توجد طلبات";
   }
 
   function renderDailyChart() {
@@ -351,7 +408,7 @@
            <div class="tt-row"><span>Codex</span><span class="num">${fmtTok(row[cxK])}</span></div>
            <div class="tt-row"><span>الطلبات</span><span class="num">${fmtInt(row.calls)}</span></div>
            <div class="tt-row"><span>الكاش</span><span class="num">${row.cache_hit_pct.toFixed(1)}%</span></div>
-           <div class="tt-row"><span>التكلفة*</span><span class="num">${fmtUsd(row.cost_usd)}</span></div>`
+           <div class="tt-row"><span>التكلفة*</span><span class="num">${estimate(row)}</span></div>`
         );
       });
       el.addEventListener("mouseleave", hideTT);
@@ -427,8 +484,8 @@
   function renderSources() {
     const pKey = PERIOD_TO_KEY[state.period];
     const p = state.data.periods[pKey];
-    const rows = state.data.sources[pKey] || [];
     const k = state.mode === "total" ? "total_all" : "fresh_io";
+    const rows = [...(state.data.sources[pKey] || [])].sort((a, b) => b[k] - a[k]);
     const denom = Math.max(1, p[k]);
     $("sourcesSub").textContent = periodTitle();
 
@@ -447,7 +504,7 @@
             <div class="src-bar"><span style="width:${Math.min(100, pct)}%;background:${color}"></span></div>
             <div class="src-meta">
               <span><span class="num">${fmtInt(r.sessions)}</span> جلسة / <span class="num">${fmtInt(r.calls)}</span> طلب</span>
-              <span class="num">${fmtUsd(r.cost_usd)}</span>
+              <span class="num">${estimate(r)}</span>
             </div>
           </div>`;
         })
@@ -470,7 +527,7 @@
     $("heatmapSub").textContent = `${d.window_start} – ${d.today} (${days.length} يوم)`;
 
     $("heatmapGrid").innerHTML = days
-      .map((row) => {
+      .map((row, idx) => {
         const v = row[k];
         let lvl = 0;
         if (v > 0) {
@@ -478,7 +535,7 @@
           lvl = ratio > 0.72 ? 4 : ratio > 0.42 ? 3 : ratio > 0.16 ? 2 : 1;
         }
         const cls = row.day === d.today ? "heat-cell is-today" : "heat-cell";
-        return `<div class="${cls} hc-${lvl}" data-day="${row.day}" data-v="${v}" data-c="${row.calls}" data-cost="${row.cost_usd}" title="${row.day}"></div>`;
+        return `<div class="${cls} hc-${lvl}" data-idx="${idx}" title="${row.day}"></div>`;
       })
       .join("");
 
@@ -486,12 +543,13 @@
       .querySelectorAll(".heat-cell")
       .forEach((el) => {
         el.addEventListener("mousemove", (ev) => {
+          const row = days[+el.dataset.idx];
           showTT(
             ev,
-            `<div class="tt-head"><span class="num">${el.dataset.day}</span></div>
-             <div class="tt-row"><span>الاستهلاك</span><span class="num">${fmtTok(+el.dataset.v)}</span></div>
-             <div class="tt-row"><span>الطلبات</span><span class="num">${fmtInt(+el.dataset.c)}</span></div>
-             <div class="tt-row"><span>التكلفة*</span><span class="num">${fmtUsd(+el.dataset.cost)}</span></div>`
+            `<div class="tt-head"><span class="num">${row.day}</span></div>
+             <div class="tt-row"><span>الاستهلاك</span><span class="num">${fmtTok(row[k])}</span></div>
+             <div class="tt-row"><span>الطلبات</span><span class="num">${fmtInt(row.calls)}</span></div>
+             <div class="tt-row"><span>التكلفة*</span><span class="num">${estimate(row)}</span></div>`
           );
         });
         el.addEventListener("mouseleave", hideTT);
@@ -514,6 +572,7 @@
 
     const rows = [...(state.data.models[pKey] || [])];
     rows.sort((a, b) => {
+      if (state.sortBy === "cost_usd" && a.priced !== b.priced) return a.priced ? -1 : 1;
       const av = state.sortBy === "share" ? a[k] : a[state.sortBy];
       const bv = state.sortBy === "share" ? b[k] : b[state.sortBy];
       return state.sortDir === "asc" ? av - bv : bv - av;
@@ -532,7 +591,6 @@
           m.provider === "antigravity"
             ? `<span class="prov-badge prov-ag">Antigravity</span>`
             : `<span class="prov-badge prov-cx">Codex</span>`;
-        const costS = m.priced ? `<span class="num">${fmtUsd(m.cost_usd)}</span>` : `<span style="color:var(--ink-2)">غير مسعّر</span>`;
         return `<tr>
           <td><span class="model-id">${escapeHtml(m.model)}</span>${tag}</td>
           <td class="num">${fmtInt(m.calls)}</td>
@@ -541,7 +599,7 @@
           <td class="num">${fmtTok(m.cached)}</td>
           <td class="num">${fmtTok(m.output)} <span style="color:var(--ink-2);font-size:11px">(${fmtTok(m.reasoning)})</span></td>
           <td class="num">${m.cache_hit_pct.toFixed(1)}%</td>
-          <td>${costS}</td>
+          <td class="num">${estimate(m)}</td>
         </tr>`;
       })
       .join("");
@@ -559,23 +617,23 @@
             s.models.some((m) => m.toLowerCase().includes(q)) ||
             (SRC_AR[s.source] || s.source).toLowerCase().includes(q)
         )
-      : allRows;
-
-    $("sessionsSub").textContent = `${periodTitle()} — ${fmtInt(rows.length)} من ${fmtInt(allRows.length)} جلسة`;
+      : [...allRows];
+    const k = state.mode === "total" ? "total_all" : "fresh_io";
+    rows.sort((a, b) => b[k] - a[k]);
+    const visible = rows.slice(0, state.sessionLimit);
+    $("sessionsSub").textContent = `${periodTitle()} — ${metricName()} — عرض ${fmtInt(visible.length)} من ${fmtInt(rows.length)} جلسة`
+      + (q ? ` مطابقة للبحث (الإجمالي ${fmtInt(allRows.length)})` : "");
+    $("moreSessions").classList.toggle("hidden", visible.length >= rows.length);
 
     if (!rows.length) {
       $("sessionsBody").innerHTML = `<tr><td colspan="9" class="empty-cell">${q ? "لا توجد نتائج مطابقة للبحث." : "لا توجد جلسات في هذه الفترة."}</td></tr>`;
       return;
     }
 
-    $("sessionsBody").innerHTML = rows
+    $("sessionsBody").innerHTML = visible
       .map((s) => {
         const dt = s.days.length > 1 ? `${s.days[0].slice(5)}–${s.days[s.days.length - 1].slice(5)}` : s.days[0].slice(5);
         const titleHtml = s.title ? `<span class="sess-title" title="${escapeHtml(s.title)}">${escapeHtml(s.title)}</span>` : "";
-        const costHtml =
-          s.calls > 0 && s.unpriced_calls === s.calls
-            ? `<span style="color:var(--ink-2)">غير مسعّر</span>`
-            : `<span class="num">${fmtUsd(s.cost_usd)}</span>`;
         return `<tr>
           <td><span class="num">${escapeHtml(s.session)}</span>${titleHtml}</td>
           <td>${escapeHtml(SRC_AR[s.source] || s.source)}</td>
@@ -585,13 +643,14 @@
           <td class="num">${fmtTok(s.total_all)}</td>
           <td class="num">${fmtTok(s.fresh_io)}</td>
           <td class="num">${s.cache_hit_pct.toFixed(1)}%</td>
-          <td>${costHtml}</td>
+          <td class="num">${estimate(s)}</td>
         </tr>`;
       })
       .join("");
   }
 
   function renderAll() {
+    if (state.view === "models") return renderInventory();
     if (!state.data) return;
     renderStatus();
     renderLedger();
@@ -605,13 +664,18 @@
 
   async function copySummary() {
     const d = state.data;
-    if (!d) return;
-    const p = d.periods;
+    if (!d || state.view !== "usage" || state.loading) return;
+    const p = d.periods[PERIOD_TO_KEY[state.period]];
+    const tokens = state.mode === "total" ? p.total_all : p.fresh_io;
+    const days = state.period === "today" || state.period === "yesterday" ? 1 : d.window_days;
     const text = [
       `AiUsesReport (${d.generated_at} ${d.tz_label})`,
-      `اليوم (${d.today}): ${fmtTok(p.today.total_all)} إجمالي | ${fmtTok(p.today.fresh_io)} جديد+إخراج | ${p.today.calls} طلب | ≈$${p.today.cost_usd.toFixed(2)}`,
-      `أمس (${d.yesterday}): ${fmtTok(p.yesterday.total_all)} إجمالي | ${fmtTok(p.yesterday.fresh_io)} جديد+إخراج | ${p.yesterday.calls} طلب | ≈$${p.yesterday.cost_usd.toFixed(2)}`,
-      `آخر 7 أيام: ${fmtTok(p.week.total_all)} إجمالي (متوسط ${fmtTok(p.week.total_all / 7)}/يوم) | كاش ${p.week.cache_hit_pct.toFixed(1)}% | ≈$${p.week.cost_usd.toFixed(2)}`,
+      `${periodTitle()} | ${PROVIDERS[d.provider_filter]} | ${metricName()}`,
+      `${fmtInt(tokens)} توكن | ${fmtInt(p.calls)} طلب | ${fmtInt(p.sessions)} جلسة | كاش ${p.cache_hit_pct.toFixed(1)}%`,
+      days > 1 ? `المتوسط اليومي ${fmtInt(tokens / days)} توكن` : `المتوسط لكل ساعة نشطة ${fmtInt(tokens / Math.max(1, p.active_hours))} توكن`,
+      `التكلفة ${estimate(p)} | التوفير ${estimate(p, "savings_usd")} | ${pricingNote(d)}`,
+      ...(p.unpriced_calls ? [`${fmtInt(p.unpriced_calls)} طلب غير مسعّر`] : []),
+      ...(d.warnings?.length ? ["توجد تحذيرات قراءة، وقد تكون النتائج ناقصة."] : []),
     ].join("\n");
     try {
       if (typeof window.__AIUSES_COPY__ === "function") {
@@ -623,7 +687,12 @@
       btn.textContent = "تم النسخ";
       setTimeout(() => (btn.textContent = "نسخ ملخص"), 1500);
     } catch {
-      window.prompt("انسخ الملخص:", text);
+      if (typeof window.__AIUSES_COPY__ === "function") {
+        $("copyBtn").textContent = "تعذّر النسخ";
+        setTimeout(() => ($("copyBtn").textContent = "نسخ ملخص"), 1500);
+      } else {
+        window.prompt("انسخ الملخص:", text);
+      }
     }
   }
 
@@ -634,48 +703,19 @@
     $("viewUsageBtn").setAttribute("aria-selected", String(isUsage));
     $("viewModelsBtn").classList.toggle("active", !isUsage);
     $("viewModelsBtn").setAttribute("aria-selected", String(!isUsage));
-    $("usageView").classList.toggle("hidden", !isUsage);
-    $("modelsView").classList.toggle("hidden", isUsage);
     $("usagePeriodTabs").classList.toggle("hidden", !isUsage);
     document.querySelectorAll(".usage-only").forEach((el) => el.classList.toggle("hidden", !isUsage));
 
-    if (!isUsage) {
-      fetchModels(false);
-    } else if (state.data) {
-      renderStatus();
-    }
+    loadView();
   }
 
-  async function fetchModels(force = false) {
-    if (!force && state.invData) {
-      renderInventory();
-      return;
-    }
-    const btn = $("refreshBtn");
-    btn.classList.add("is-loading");
-    $("errorBanner").classList.add("hidden");
-    try {
-      const res = await fetch("/api/models", { cache: "no-store" });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      if (json.error) throw new Error(json.error);
-      state.invData = json;
-
-      const sel = $("invToolFilter");
-      const prev = state.invTool;
-      sel.innerHTML =
-        `<option value="all">كل المصادر</option>` +
-        (json.available_tools || []).map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join("");
-      sel.value = (json.available_tools || []).includes(prev) ? prev : "all";
-      state.invTool = sel.value;
-
-      renderInventory();
-    } catch (err) {
-      $("errorText").textContent = `تعذّر جرد نماذج الجهاز (${err.message}).`;
-      $("errorBanner").classList.remove("hidden");
-    } finally {
-      btn.classList.remove("is-loading");
-    }
+  function updateToolOptions(tools) {
+    const sel = $("invToolFilter");
+    sel.innerHTML =
+      `<option value="all">كل المصادر</option>` +
+      tools.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join("");
+    sel.value = tools.includes(state.invTool) ? state.invTool : "all";
+    state.invTool = sel.value;
   }
 
   function statusBadgeClass(st) {
@@ -690,23 +730,27 @@
 
   function renderInventory() {
     const d = state.invData;
-    if (!d) return;
-    if (state.view === "models") {
-      $("statusLine").innerHTML = `جرد الجهاز <span class="num">${escapeHtml(d.generated_at)}</span> (<span class="num">${escapeHtml(d.tz_label)}</span>) — <span class="num">${d.scan_ms}ms</span>`;
-    }
+    if (!d || state.view !== "models") return;
+    $("statusLine").innerHTML = `جرد الجهاز <span class="num">${escapeHtml(d.generated_at)}</span> (<span class="num">${escapeHtml(d.tz_label)}</span>) — <span class="num">${d.scan_ms}ms</span>`;
+    renderWarnings(d);
 
     const s = d.summary;
     $("invUnique").textContent = fmtInt(s.unique_models);
     $("invMeta").innerHTML = `<span class="num">${fmtInt(s.total_entries)}</span> سجل عبر <span class="num">${fmtInt(d.available_tools.length)}</span> مصادر`;
-    $("invLocalCount").textContent = fmtInt(s.local_count);
-    $("invLocalSub").innerHTML = `<span class="num">${fmtInt(s.local_on_disk)}</span> على القرص (${escapeHtml(s.local_disk_label)})`;
+    $("invLocalCount").textContent = fmtInt(s.local_on_disk);
+    $("invLocalSub").textContent = `${s.local_disk_label} • ${fmtInt(s.manifest_only_count)} تعريف بلا أوزان`;
     $("invUsedCount").textContent = fmtInt(s.used_count);
+    $("invUsedSub").textContent = `${fmtInt(s.failed_count)} نموذج بمحاولات فاشلة فقط`;
     $("invCatalogCount").textContent = fmtInt(s.catalog_count);
     $("invToolsCount").textContent = fmtInt(s.tools_count);
 
     const q = state.invSearch.trim().toLowerCase();
     const rows = (d.items || []).filter((it) => {
-      if (state.invCat !== "all" && it.category !== state.invCat) return false;
+      if (state.invCat === "local" && !(it.category === "local" && it.on_disk)) return false;
+      if (state.invCat === "missing" && !(it.category === "local" && !it.on_disk)) return false;
+      if (state.invCat === "used" && it.status !== "used") return false;
+      if (state.invCat === "failed" && it.status !== "used_err") return false;
+      if (state.invCat === "catalog" && it.category !== "catalog") return false;
       if (state.invTool !== "all" && it.tool !== state.invTool) return false;
       if (q) {
         const hay = `${it.id} ${it.name} ${it.tool} ${it.status_label} ${it.note} ${it.path}`.toLowerCase();
@@ -722,7 +766,7 @@
         .map((it) => {
           let metricHtml = "—";
           if (it.category === "local") {
-            metricHtml = `<span class="num">${escapeHtml(it.size_label || "—")}</span>`;
+            metricHtml = it.on_disk ? `<span class="num">${escapeHtml(it.size_label || "—")}</span>` : "—";
           } else if (it.category === "used") {
             metricHtml =
               it.tokens > 0
@@ -740,7 +784,7 @@
             <td><span class="st-badge ${statusBadgeClass(it.status)}">${escapeHtml(it.status_label)}</span></td>
             <td><bdi>${escapeHtml(it.tool)}</bdi></td>
             <td>${metricHtml}</td>
-            <td class="num" style="font-size:11.5px">${escapeHtml(it.price_label || "—")}</td>
+            <td class="num" style="font-size:11.5px">${escapeHtml(it.price_label && it.price_label !== "—" ? it.price_label : "غير مسعّر")}</td>
             <td class="num">${escapeHtml(it.last_seen || "—")}</td>
             <td class="note-cell" title="${noteTitle}">${noteTxt}</td>
           </tr>`;
@@ -763,9 +807,12 @@
     $("viewModelsBtn").addEventListener("click", () => setView("models"));
 
     document.querySelectorAll(".inv-tab").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.cat === state.invCat));
       btn.addEventListener("click", () => {
-        document.querySelectorAll(".inv-tab").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
+        document.querySelectorAll(".inv-tab").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+          b.setAttribute("aria-pressed", String(b === btn));
+        });
         state.invCat = btn.dataset.cat;
         renderInventory();
       });
@@ -787,17 +834,20 @@
         btn.classList.add("active");
         btn.setAttribute("aria-selected", "true");
         state.period = btn.dataset.period;
-        fetchStats(false);
+        state.sessionLimit = SESSION_PAGE;
+        loadView();
       });
     });
 
     $("providerSelect").addEventListener("change", (e) => {
       state.provider = e.target.value;
-      fetchStats(true);
+      state.sessionLimit = SESSION_PAGE;
+      loadView(true);
     });
 
     $("modeTotal").addEventListener("click", () => {
       state.mode = "total";
+      state.sessionLimit = SESSION_PAGE;
       $("modeTotal").classList.add("active");
       $("modeFresh").classList.remove("active");
       if (state.data) renderAll();
@@ -805,19 +855,14 @@
 
     $("modeFresh").addEventListener("click", () => {
       state.mode = "fresh";
+      state.sessionLimit = SESSION_PAGE;
       $("modeFresh").classList.add("active");
       $("modeTotal").classList.remove("active");
       if (state.data) renderAll();
     });
 
-    $("refreshBtn").addEventListener("click", () => {
-      if (state.view === "models") fetchModels(true);
-      else fetchStats(true);
-    });
-    $("retryBtn").addEventListener("click", () => {
-      if (state.view === "models") fetchModels(true);
-      else fetchStats(true);
-    });
+    $("refreshBtn").addEventListener("click", () => loadView(true));
+    $("retryBtn").addEventListener("click", () => loadView(true));
     $("themeBtn").addEventListener("click", toggleTheme);
     $("copyBtn").addEventListener("click", copySummary);
 
@@ -826,12 +871,19 @@
       state.autoTimer = null;
       const sec = Number(e.target.value);
       if (sec > 0) {
-        state.autoTimer = setInterval(() => fetchStats(true), sec * 1000);
+        state.autoTimer = setInterval(() => {
+          if (state.view === "usage" && !state.loading) loadView(true);
+        }, sec * 1000);
       }
     });
 
     $("sessionSearch").addEventListener("input", (e) => {
       state.search = e.target.value;
+      state.sessionLimit = SESSION_PAGE;
+      if (state.data) renderSessions();
+    });
+    $("moreSessions").addEventListener("click", () => {
+      state.sessionLimit += SESSION_PAGE;
       if (state.data) renderSessions();
     });
 
@@ -853,8 +905,5 @@
   setupEvents();
   window.__AIUSES_SET_VIEW__ = setView;
   window.__AIUSES_RENDER_ALL__ = renderAll;
-  fetchStats(true);
-  if (window.__INITIAL_VIEW__ === "models") {
-    setView("models");
-  }
+  setView(window.__INITIAL_VIEW__ === "models" ? "models" : "usage");
 })();

@@ -24,23 +24,11 @@ const T3_AG_CACHE = path.join(T3_USERDATA, "usage-antigravity-cache-v1.json");
 const T3_RATES_FILE = path.join(T3_USERDATA, "usage-model-rates.json");
 const T3_STATE_DB = path.join(T3_USERDATA, "statev2.sqlite");
 
-const SEED_ENUM_MAP = {
-  342: "gpt-oss-120b-medium",
-  1026: "claude-opus-4-6-thinking",
-  1035: "claude-sonnet-4-6",
-  1071: "gemini-3.6-flash",
-  1264: "gemini-3.6-flash",
-  1298: "gemini-3.7-flash",
-  1299: "gemini-3.7-flash",
-  1318: "gemini-3.8-flash",
-  1319: "gemini-3.8-flash",
-  1525: "gemini-4-hydrogen",
-  1526: "gemini-4-hydrogen",
-  1527: "gemini-4-hydrogen",
-  1528: "gemini-4-hydrogen",
-  1531: "gemini-4-hydrogen-tiered-xhigh",
-  1559: "gemini-4-helium",
-};
+// The VSIX bundles backend/ beside lib/, the checkout shares it with server.py.
+const bundledBackend = path.join(__dirname, "..", "backend");
+const backend = fs.existsSync(bundledBackend) ? bundledBackend : path.join(__dirname, "..", "..", "backend");
+const schema = require(path.join(backend, "report-schema.json"));
+const { models: SEED_ENUM_MAP, codex_counters: counters, period_days: periods } = schema;
 
 const MODEL_HINT_RE = /(?:gemini|claude|gpt)-[a-z0-9.\-]+/gi;
 const UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
@@ -232,7 +220,7 @@ function pbTsMs(map, field) {
 function safeReadJson(filePath) {
   try {
     if (!fs.existsSync(filePath)) return null;
-    return JSON.parse(fs.readFileSync(filePath, "utf8"));
+    return JSON.parse(fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, ""));
   } catch {
     return null;
   }
@@ -250,7 +238,7 @@ function loadEnumMap() {
       if (Array.isArray(pair) && pair.length === 2) {
         const [eid, sidx] = pair;
         if (Number.isInteger(eid) && Number.isInteger(sidx) && sidx >= 0 && sidx < strings.length) {
-          if (!(eid in enumMap) && strings[sidx]) {
+          if (!(eid in enumMap) && typeof strings[sidx] === "string" && strings[sidx]) {
             enumMap[eid] = strings[sidx];
           }
         }
@@ -260,9 +248,28 @@ function loadEnumMap() {
   return enumMap;
 }
 
-function loadRates() {
-  const json = safeReadJson(T3_RATES_FILE);
-  return json && typeof json.document === "object" && json.document ? json.document : {};
+function loadRates(sources = [], warnings = []) {
+  const rates = Object.create(null);
+  const bundled = path.join(backend, "rates.json");
+  for (const [name, file] of [
+    ["t3", T3_RATES_FILE], ["bundled", bundled], ["custom", path.join(HOME, ".ai-uses-report", "rates.json")],
+  ]) {
+    if (!fs.existsSync(file) && name !== "bundled") continue;
+    const doc = safeReadJson(file)?.document;
+    if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+      warnings.push(`تعذر تحميل أسعار ${name}`);
+      continue;
+    }
+    Object.assign(rates, doc);
+    if (Object.keys(doc).length) sources.push(name);
+  }
+  return rates;
+}
+
+function unitPrice(value) {
+  if (typeof value !== "number" && !(typeof value === "string" && value.trim())) return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 && n <= 1e12 ? n : null;
 }
 
 function resolveRate(model, doc) {
@@ -280,36 +287,37 @@ function resolveRate(model, doc) {
   }
   for (const key of candidates) {
     const entry = doc[key];
-    if (entry && typeof entry === "object" && entry.input_cost_per_token !== null && entry.input_cost_per_token !== undefined) {
-      return {
-        key,
-        in: Number(entry.input_cost_per_token || 0),
-        cache: Number(entry.cache_read_input_token_cost || 0),
-        cw: Number(entry.cache_creation_input_token_cost || 0),
-        out: Number(entry.output_cost_per_token || 0),
-        in_200k: entry.input_cost_per_token_above_200k_tokens,
-        cache_200k: entry.cache_read_input_token_cost_above_200k_tokens,
-        out_200k: entry.output_cost_per_token_above_200k_tokens,
-      };
+    if (!entry || unitPrice(entry.input_cost_per_token) === null) continue;
+    const threshold = entry.long_context_threshold === 272000 ? 272000 : 200000;
+    const rate = { key, threshold, change: entry.change };
+    for (const [name, field] of [
+      ["in", "input_cost_per_token"], ["cache", "cache_read_input_token_cost"],
+      ["cw", "cache_creation_input_token_cost"], ["out", "output_cost_per_token"],
+    ]) {
+      rate[name] = unitPrice(entry[field]);
+      rate[name + "_long"] = unitPrice(entry[`${field}_above_${threshold / 1000}k_tokens`]);
     }
+    if (rate.out !== null) return rate;
   }
   return null;
 }
 
 function priceRecord(rec, rateCache, doc) {
   const model = rec.model;
-  if (!rateCache.has(model)) {
-    rateCache.set(model, resolveRate(model, doc));
+  if (!rateCache.has(model)) rateCache.set(model, resolveRate(model, doc));
+  const rate = rateCache.get(model);
+  if (!rate) return [null, null];
+  const long = rec.uncached + rec.cached + rec.cache_write > rate.threshold;
+  const prices = [];
+  for (const [name, counter] of [["in", "uncached"], ["cache", "cached"], ["cw", "cache_write"], ["out", "output"]]) {
+    const price = long ? rate[name + "_long"] ?? rate[name] : rate[name];
+    if (price === null && rec[counter]) return [null, null];
+    prices.push(price || 0);
   }
-  const r = rateCache.get(model);
-  if (!r) return [null, null];
-  const promptTotal = rec.uncached + rec.cached + rec.cache_write;
-  const inP = r.in_200k && promptTotal > 200_000 ? Number(r.in_200k) : r.in;
-  const caP = r.cache_200k && promptTotal > 200_000 ? Number(r.cache_200k) : r.cache;
-  const outP = r.out_200k && promptTotal > 200_000 ? Number(r.out_200k) : r.out;
-  const cost = rec.uncached * inP + rec.cached * caP + rec.cache_write * r.cw + rec.output * outP;
-  const savings = rec.cached * Math.max(0, inP - caP);
-  return [cost, savings];
+  const factor = rate.change && rec.day >= rate.change.from ? unitPrice(rate.change.multiplier) || 1 : 1;
+  const [input, cached, write, out] = prices;
+  const cost = rec.uncached * input + rec.cached * cached + rec.cache_write * write + rec.output * out;
+  return [cost * factor, rec.cached * Math.max(0, input - cached) * factor];
 }
 
 function openSqliteReadOnly(filePath) {
@@ -378,13 +386,13 @@ function discoverAntigravityDirs() {
   });
 }
 
-function walkFiles(rootDir, exts) {
+function walkFiles(rootDir, exts, warnings) {
   const out = [];
   const stack = [rootDir];
   while (stack.length) {
     const dir = stack.pop();
     let entries;
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { warnings?.push(e.message); continue; }
     for (const ent of entries) {
       const full = path.join(dir, ent.name);
       if (ent.isDirectory()) {
@@ -424,221 +432,202 @@ function listSourcesStatus() {
 
 // ---- Scanners ----
 
-function scanAntigravity(cutoffDay, cutoffMtimeMs, offsetMin, enumMap) {
-  const records = [];
-  const seenIds = new Set();
-  const warnings = [];
-  if (!hasNativeSqlite()) {
-    warnings.push("بيئة التشغيل الحالية لا تدعم node:sqlite.");
-    return [records, warnings];
-  }
+// Cache parsed metadata across worker requests. Always reapply time windows,
+// model maps and cross-file deduplication, even for unchanged files.
+const fileCache = new Map();
 
+function fingerprint(stat) {
+  return [stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
+}
+
+function cachedFile(file, version, load) {
+  const hit = fileCache.get(file);
+  if (hit && hit.version === version) return hit.data;
+  const data = load();
+  fileCache.set(file, { version, data });
+  if (fileCache.size > 512) fileCache.delete(fileCache.keys().next().value);
+  return data;
+}
+
+function parseAntigravity(dbPath) {
+  const db = openSqliteReadOnly(dbPath);
+  try {
+    const events = [];
+    for (const row of db.prepare("SELECT metadata FROM steps WHERE metadata IS NOT NULL").iterate()) {
+      const md = pbDict(row.metadata);
+      const f9 = md.get(9);
+      if (!f9?.length || f9[0][0] !== 2) continue;
+      const u = pbDict(f9[0][1]);
+      if (![2, 3, 4, 5].some((k) => u.has(k))) continue;
+      const ts = pbTsMs(md, 7) || pbTsMs(md, 8) || pbTsMs(md, 32) || pbTsMs(md, 6) || pbTsMs(md, 1);
+      if (!ts) continue;
+      const ids = [];
+      for (const k of [11, 12, 7]) {
+        const id = pbStr(u, k);
+        if (id) ids.push(k + ":" + id);
+      }
+      events.push({
+        ts, ids, enumId: pbInt(u, 1), uncached: pbInt(u, 2), cached: pbInt(u, 5),
+        cache_write: pbInt(u, 4), output: pbInt(u, 3), reasoning: pbInt(u, 9),
+      });
+    }
+    let hint = null;
+    if (events.some((r) => !SEED_ENUM_MAP[r.enumId])) {
+      try {
+        for (const g of db.prepare("SELECT data FROM gen_metadata LIMIT 3").all()) {
+          const bytes = toUint8(g.data);
+          if (!bytes) continue;
+          const matches = Buffer.from(bytes).toString("latin1").match(MODEL_HINT_RE);
+          if (matches) { hint = matches[0].toLowerCase(); break; }
+        }
+      } catch { /* Older databases may lack gen_metadata. */ }
+    }
+    return { events, hint };
+  } finally {
+    db.close();
+  }
+}
+
+function scanAntigravity(cutoffDay, cutoffMtimeMs, offsetMin, enumMap) {
+  const records = [], warnings = [], seen = new Set();
+  if (!hasNativeSqlite()) return [records, ["بيئة التشغيل الحالية لا تدعم node:sqlite."]];
   for (const [label, dir] of discoverAntigravityDirs()) {
     let files;
     try {
       files = fs.readdirSync(dir).filter((f) => f.endsWith(".db")).sort();
-    } catch {
+    } catch (err) {
+      warnings.push(`تعذّرت قراءة ${label} (${err.message})`);
       continue;
     }
     for (const fn of files) {
       const dbPath = path.join(dir, fn);
       try {
-        const dbStat = fs.statSync(dbPath);
-        let walMtime = 0;
-        const walPath = dbPath + "-wal";
-        if (fs.existsSync(walPath)) {
-          const ws = fs.statSync(walPath);
-          if (ws.size > 0) walMtime = ws.mtimeMs;
-        }
-        if (Math.max(dbStat.mtimeMs, walMtime) < cutoffMtimeMs) continue;
-      } catch {
-        continue;
-      }
-
-      let db = null;
-      try {
-        db = openSqliteReadOnly(dbPath);
-        let hints = null;
-        const sessionId = path.basename(dbPath, ".db");
-        const rows = db.prepare("SELECT metadata FROM steps WHERE metadata IS NOT NULL").all();
-        for (const row of rows) {
-          const md = pbDict(row.metadata);
-          const f9 = md.get(9);
-          if (!f9 || !f9.length || f9[0][0] !== 2) continue;
-          const u = pbDict(f9[0][1]);
-          if (!u.has(2) && !u.has(3) && !u.has(4) && !u.has(5)) continue;
-          const tsMs =
-            pbTsMs(md, 7) ||
-            pbTsMs(md, 8) ||
-            pbTsMs(md, 32) ||
-            pbTsMs(md, 6) ||
-            pbTsMs(md, 1);
-          if (!tsMs) continue;
-          const day = dayOfMs(tsMs, offsetMin);
-          if (day < cutoffDay) continue;
-
-          const rid11 = pbStr(u, 11);
-          const rid12 = pbStr(u, 12);
-          const rid7 = pbStr(u, 7);
-          const dids = [];
-          if (rid11) dids.push(`ag:11:${rid11}`);
-          if (rid12) dids.push(`ag:12:${rid12}`);
-          if (rid7) dids.push(`ag:7:${rid7}`);
-          if (dids.length && dids.some((k) => seenIds.has(k))) continue;
-          for (const k of dids) seenIds.add(k);
-
-          const enumId = pbInt(u, 1, 0);
-          let model = enumMap[enumId];
-          if (!model) {
-            if (hints === null) {
-              hints = [];
-              try {
-                for (const g of db.prepare("SELECT data FROM gen_metadata LIMIT 3").all()) {
-                  const bytes = toUint8(g.data);
-                  if (!bytes) continue;
-                  const txt = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("latin1");
-                  const matches = txt.match(MODEL_HINT_RE);
-                  if (matches) hints.push(...matches.map((s) => s.toLowerCase()));
-                }
-              } catch {}
-            }
-            model = hints.length ? hints[0] : `ag-enum-${enumId}`;
-          }
-
+        const stat = fs.statSync(dbPath);
+        const wal = fs.statSync(dbPath + "-wal", { throwIfNoEntry: false });
+        if (Math.max(stat.mtimeMs, wal?.size ? wal.mtimeMs : 0) < cutoffMtimeMs) continue;
+        const version = fingerprint(stat) + "/" + (wal ? fingerprint(wal) : "");
+        const { events, hint } = cachedFile(dbPath, version, () => parseAntigravity(dbPath));
+        for (const { ts, ids, enumId, ...usage } of events) {
+          const day = dayOfMs(ts, offsetMin);
+          if (day < cutoffDay || ids.some((k) => seen.has(k))) continue;
+          for (const k of ids) seen.add(k);
           records.push({
-            provider: "antigravity",
-            source: label,
-            session: sessionId,
-            ts_ms: tsMs,
-            day,
-            hour: hourOfMs(tsMs, offsetMin),
-            model,
-            uncached: pbInt(u, 2, 0),
-            cached: pbInt(u, 5, 0),
-            cache_write: pbInt(u, 4, 0),
-            output: pbInt(u, 3, 0),
-            reasoning: pbInt(u, 9, 0),
+            provider: "antigravity", source: label, session: path.basename(fn, ".db"),
+            ts_ms: ts, day, hour: hourOfMs(ts, offsetMin), ...usage,
+            model: enumMap[enumId] || hint || `ag-enum-${enumId}`,
           });
         }
       } catch (err) {
-        warnings.push(`تعذرت قراءة ${fn}: ${err.message}`);
-      } finally {
-        try { db?.close(); } catch {}
+        warnings.push(`تعذرت قراءة ${fn} (${err.message})`);
       }
     }
   }
   return [records, warnings];
 }
 
-function readCodexFileLines(filePath) {
-  if (filePath.endsWith(".jsonl.zst")) {
-    if (typeof zlib.zstdDecompressSync !== "function") return null;
-    const raw = fs.readFileSync(filePath);
-    return zlib.zstdDecompressSync(raw).toString("utf8");
+// Some Node versions return partial output from a truncated zstd stream.
+// Check frame and block boundaries (RFC 8878 §3.1) before decoding.
+function checkZstdFrames(buf) {
+  let i = 0;
+  do {
+    const magic = buf.readUInt32LE(i);
+    i += 4;
+    if ((magic >>> 4) === 0x184d2a5) {
+      i += 4 + buf.readUInt32LE(i); // skippable frame
+    } else {
+      if (magic !== 0xfd2fb528) throw new Error("invalid zstd frame");
+      const flags = buf.readUInt8(i++);
+      const single = Boolean(flags & 32);
+      i += (single ? 0 : 1) + [0, 1, 2, 4][flags & 3] + [single ? 1 : 0, 2, 4, 8][flags >>> 6];
+      let block;
+      do {
+        block = buf.readUIntLE(i, 3);
+        i += 3 + (((block >>> 1) & 3) === 1 ? 1 : block >>> 3);
+      } while (!(block & 1));
+      if (flags & 4) i += 4;
+    }
+    if (i > buf.length) throw new Error("truncated zstd frame");
+  } while (i < buf.length);
+}
+
+function signature(usage) {
+  if (!usage || typeof usage !== "object" || !counters.some((k) => Object.hasOwn(usage, k))) return null;
+  const values = counters.map((k) => Object.hasOwn(usage, k) ? usage[k] : 0);
+  return values.every((n) => Number.isSafeInteger(n) && n >= 0) ? values : null;
+}
+
+function parseCodexFile(filePath) {
+  let buf = fs.readFileSync(filePath);
+  if (filePath.endsWith(".zst")) {
+    checkZstdFrames(buf);
+    buf = zlib.zstdDecompressSync(buf);
   }
-  return fs.readFileSync(filePath, "utf8");
+  const events = [];
+  let bad = 0, model = "unknown", session = path.basename(filePath), prev = null;
+  // Decode a line at a time so the cache never retains conversation contents.
+  for (let start = 0; start < buf.length;) {
+    const newline = buf.indexOf(10, start);
+    const end = newline < 0 ? buf.length : newline;
+    const line = buf.toString("utf8", start, end).trim();
+    start = end + 1;
+    if (!line) continue;
+    let obj;
+    try { obj = JSON.parse(line); } catch { bad++; continue; }
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) { bad++; continue; }
+    const pl = obj.payload;
+    if (!pl || typeof pl !== "object") continue;
+    if (obj.type === "session_meta" && typeof pl.id === "string" && pl.id && pl.id !== session) {
+      session = pl.id;
+      model = "unknown";
+      prev = null;
+    } else if (obj.type === "turn_context" && typeof pl.model === "string" && pl.model) {
+      model = pl.model;
+    } else if (obj.type === "event_msg" && pl.type === "token_count" && pl.info != null) {
+      const total = signature(pl.info.total_token_usage);
+      const last = signature(pl.info.last_token_usage);
+      const ts = isoToMs(obj.timestamp);
+      if (!total || !last || !ts || ts < 0 || ts > 253402214400000) { bad++; continue; }
+      if (prev && total.every((n, j) => n === prev[j])) continue;
+      // Forked files inherit an earlier balance. Charge only the first
+      // request's last_token_usage, independently of the file traversal order.
+      let delta = prev ? total.map((n, j) => n - prev[j]) : last;
+      if (delta.some((x) => x < 0)) delta = last;
+      prev = total;
+      if (delta.slice(0, 4).some(Boolean)) events.push({ session, model, ts, total, delta });
+    }
+  }
+  return { events, bad };
 }
 
 function scanCodex(cutoffDay, cutoffMtimeMs, offsetMin) {
-  const records = [];
-  const seenKeys = new Set();
-  const warnings = [];
-
-  for (const base of [path.join(HOME, ".codex", "sessions"), path.join(HOME, ".codex", "archived_sessions")]) {
+  const records = [], warnings = [], seen = new Set();
+  for (const [source, directory] of [["codex-sessions", "sessions"], ["codex-archived", "archived_sessions"]]) {
+    const base = path.join(HOME, ".codex", directory);
     if (!fs.existsSync(base)) continue;
-    for (const filePath of walkFiles(base, [".jsonl", ".jsonl.zst"])) {
+    for (const filePath of walkFiles(base, [".jsonl", ".jsonl.zst"], warnings)) {
+      const file = path.basename(filePath);
       try {
-        if (fs.statSync(filePath).mtimeMs < cutoffMtimeMs) continue;
-      } catch {
-        continue;
-      }
-
-      let content;
-      try {
-        content = readCodexFileLines(filePath);
-        if (content === null) continue;
-      } catch (err) {
-        warnings.push(`تعذرت قراءة ${path.basename(filePath)}: ${err.message}`);
-        continue;
-      }
-
-      let model = "unknown";
-      let sessionId = path.basename(filePath);
-      let prevSig = null;
-
-      for (const line of content.split(/\r?\n/)) {
-        if (!line) continue;
-        let obj;
-        try { obj = JSON.parse(line); } catch { continue; }
-        const t = obj.type;
-        const pl = obj.payload;
-        if (!pl || typeof pl !== "object") continue;
-
-        if (t === "session_meta") {
-          if (pl.id) sessionId = String(pl.id);
-        } else if (t === "turn_context" && pl.model) {
-          model = String(pl.model);
-        } else if (t === "event_msg" && pl.type === "token_count") {
-          const info = pl.info;
-          if (!info || typeof info !== "object") continue;
-          const tot = info.total_token_usage;
-          const last = info.last_token_usage;
-          if (!tot || typeof tot !== "object" || !last || typeof last !== "object") continue;
-
-          const sig = [
-            Number(tot.input_tokens || 0),
-            Number(tot.cached_input_tokens || 0),
-            Number(tot.cache_write_input_tokens || 0),
-            Number(tot.output_tokens || 0),
-            Number(tot.reasoning_output_tokens || 0),
-          ];
-          const sigKey = sig.join(",");
-          if (prevSig && prevSig.key === sigKey) continue;
-
-          let dIn, dCa, dCw, dOut, dRe;
-          if (!prevSig) {
-            [dIn, dCa, dCw, dOut, dRe] = sig;
-          } else {
-            dIn = sig[0] - prevSig.arr[0];
-            dCa = sig[1] - prevSig.arr[1];
-            dCw = sig[2] - prevSig.arr[2];
-            dOut = sig[3] - prevSig.arr[3];
-            dRe = sig[4] - prevSig.arr[4];
-            if (dIn < 0 || dOut < 0) {
-              dIn = Number(last.input_tokens || 0);
-              dCa = Number(last.cached_input_tokens || 0);
-              dCw = Number(last.cache_write_input_tokens || 0);
-              dOut = Number(last.output_tokens || 0);
-              dRe = Number(last.reasoning_output_tokens || 0);
-            }
-          }
-          prevSig = { arr: sig, key: sigKey };
-          if (dIn === 0 && dCa === 0 && dOut === 0) continue;
-
-          const tsMs = isoToMs(obj.timestamp);
-          if (!tsMs) continue;
-          const day = dayOfMs(tsMs, offsetMin);
-          if (day < cutoffDay) continue;
-
-          const dedKey = `${sessionId}|${sigKey}`;
-          if (seenKeys.has(dedKey)) continue;
-          seenKeys.add(dedKey);
-
+        const stat = fs.statSync(filePath);
+        if (stat.mtimeMs < cutoffMtimeMs) continue;
+        if (file.endsWith(".zst") && typeof zlib.zstdDecompressSync !== "function") {
+          warnings.push(`تعذّرت قراءة ${file} لغياب دعم zstd`);
+          continue;
+        }
+        const { events, bad } = cachedFile(filePath, fingerprint(stat), () => parseCodexFile(filePath));
+        if (bad) warnings.push(`${file} — عدد السطور التالفة التي تم تخطيها ${bad}`);
+        for (const { session, model, ts, total, delta } of events) {
+          const day = dayOfMs(ts, offsetMin);
+          const key = session + "|" + ts + "|" + total.join(",");
+          if (day < cutoffDay || seen.has(key)) continue;
+          seen.add(key);
+          const [input, cached, cw, output, reasoning] = delta;
           records.push({
-            provider: "codex",
-            source: "codex-sessions",
-            session: sessionId,
-            ts_ms: tsMs,
-            day,
-            hour: hourOfMs(tsMs, offsetMin),
-            model,
-            uncached: Math.max(0, dIn - dCa - dCw),
-            cached: Math.max(0, dCa),
-            cache_write: Math.max(0, dCw),
-            output: Math.max(0, dOut),
-            reasoning: Math.max(0, dRe),
+            provider: "codex", source, session, ts_ms: ts, day, hour: hourOfMs(ts, offsetMin), model,
+            uncached: Math.max(0, input - cached - cw), cached, cache_write: cw, output, reasoning,
           });
         }
+      } catch (err) {
+        warnings.push(`تعذرت قراءة ${file} (${err.message})`);
       }
     }
   }
@@ -690,8 +679,8 @@ function aggregateSubset(subset, rateCache, rateDoc) {
     fresh_io: fresh,
     cache_hit_pct: totIn ? Math.round((c / totIn) * 10000) / 100 : 0,
     reas_pct: o ? Math.round((re / o) * 1000) / 10 : 0,
-    cost_usd: Math.round(cost * 10000) / 10000,
-    savings_usd: Math.round(savings * 10000) / 10000,
+    cost_usd: subset.length && unpricedCalls === subset.length ? null : Math.round(cost * 10000) / 10000,
+    savings_usd: subset.length && unpricedCalls === subset.length ? null : Math.round(savings * 10000) / 10000,
     unpriced_calls: unpricedCalls,
   };
 }
@@ -711,9 +700,10 @@ function groupByModel(subset, rateCache, rateDoc) {
       provider,
       model,
       ...aggregateSubset(rs, rateCache, rateDoc),
-      priced: resolveRate(model, rateDoc) !== null,
+      last_seen: rs.reduce((day, r) => r.day > day ? r.day : day, ""),
     });
   }
+  for (const row of out) row.priced = row.unpriced_calls < row.calls;
   out.sort((a, b) => b.total_all - a.total_all);
   return out;
 }
@@ -733,17 +723,17 @@ function groupBySource(subset, rateCache, rateDoc) {
   return out;
 }
 
-function groupSessions(subset, rateCache, rateDoc, titles, limit = 50) {
+function groupSessions(subset, rateCache, rateDoc, titles, limit) {
   const groups = new Map();
   for (const r of subset) {
-    const k = `${r.provider}\0${r.source}\0${r.session}`;
+    const k = `${r.provider}\0${r.session}`;
     let arr = groups.get(k);
     if (!arr) { arr = []; groups.set(k, arr); }
     arr.push(r);
   }
   const out = [];
-  for (const [k, rs] of groups.entries()) {
-    const [provider, source, sid] = k.split("\0");
+  for (const rs of groups.values()) {
+    const { provider, source, session: sid } = rs[0];
     const days = [...new Set(rs.map((x) => x.day))].sort();
     const models = [...new Set(rs.map((x) => x.model))].sort();
     out.push({
@@ -761,7 +751,7 @@ function groupSessions(subset, rateCache, rateDoc, titles, limit = 50) {
   return out.slice(0, limit);
 }
 
-function collectReport({ days = 30, provider = "all", tzOffset = null } = {}) {
+function collectReport({ days = 30, provider = "all", tzOffset = null, summaryOnly = false } = {}) {
   const t0 = Date.now();
   const daysWindow = Math.max(1, Math.min(365, Math.floor(Number(days || 30))));
   const safeProvider = ["all", "antigravity", "codex"].includes(provider) ? provider : "all";
@@ -775,19 +765,19 @@ function collectReport({ days = 30, provider = "all", tzOffset = null } = {}) {
   const cutoffMtimeMs = dayStartEpochMs(addDaysStr(cutoffDay, -1), offsetMin);
 
   const enumMap = loadEnumMap();
-  const rateDoc = loadRates();
-  const titles = loadSessionTitles();
+  const warnings = [], rateSources = [];
+  const rateDoc = loadRates(rateSources, warnings);
+  const titles = summaryOnly ? null : loadSessionTitles();
 
   const records = [];
-  const warnings = [];
   if (safeProvider === "all" || safeProvider === "antigravity") {
     const [r, w] = scanAntigravity(cutoffDay, cutoffMtimeMs, offsetMin, enumMap);
-    records.push(...r);
+    for (const record of r) records.push(record);
     warnings.push(...w);
   }
   if (safeProvider === "all" || safeProvider === "codex") {
     const [r, w] = scanCodex(cutoffDay, cutoffMtimeMs, offsetMin);
-    records.push(...r);
+    for (const record of r) records.push(record);
     warnings.push(...w);
   }
 
@@ -809,8 +799,16 @@ function collectReport({ days = 30, provider = "all", tzOffset = null } = {}) {
     today: aggregateSubset(todayRecs, rateCache, rateDoc),
     yesterday: aggregateSubset(yestRecs, rateCache, rateDoc),
     week: aggregateSubset(weekRecs, rateCache, rateDoc),
-    window: aggregateSubset(winRecs, rateCache, rateDoc),
   };
+  if (summaryOnly) {
+    const top = groupByModel(weekRecs, rateCache, rateDoc).slice(0, 5);
+    return {
+      generated_at: formatNowStr(nowMs, offsetMin), tz_label: fmtTzLabel(offsetMin),
+      today: todayStr, yesterday: yestStr, warnings, periods, top_models_week: top,
+      scan_ms: Date.now() - t0,
+    };
+  }
+  periods.window = aggregateSubset(winRecs, rateCache, rateDoc);
 
   const daily = windowDays.map((d) => {
     const sub = records.filter((r) => r.day === d);
@@ -840,6 +838,7 @@ function collectReport({ days = 30, provider = "all", tzOffset = null } = {}) {
         fresh: a.fresh_io,
         output: a.output,
         cost: a.cost_usd,
+        unpriced_calls: a.unpriced_calls,
       });
     }
     hourly[d] = hrs;
@@ -854,8 +853,8 @@ function collectReport({ days = 30, provider = "all", tzOffset = null } = {}) {
     week_start: weekDays[0],
     window_days: daysWindow,
     window_start: windowDays[0],
-    scan_ms: Date.now() - t0,
     warnings,
+    rate_sources: rateSources,
     sources_status: listSourcesStatus(),
     periods,
     daily,
@@ -873,44 +872,32 @@ function collectReport({ days = 30, provider = "all", tzOffset = null } = {}) {
       window: groupBySource(winRecs, rateCache, rateDoc),
     },
     sessions: {
-      today: groupSessions(todayRecs, rateCache, rateDoc, titles, 50),
-      yesterday: groupSessions(yestRecs, rateCache, rateDoc, titles, 50),
-      week: groupSessions(weekRecs, rateCache, rateDoc, titles, 50),
-      window: groupSessions(winRecs, rateCache, rateDoc, titles, 50),
+      today: groupSessions(todayRecs, rateCache, rateDoc, titles),
+      yesterday: groupSessions(yestRecs, rateCache, rateDoc, titles),
+      week: groupSessions(weekRecs, rateCache, rateDoc, titles),
+      window: groupSessions(winRecs, rateCache, rateDoc, titles),
     },
+    scan_ms: Date.now() - t0,
   };
 }
 
 function collectSummary({ tzOffset = null } = {}) {
-  const data = collectReport({ days: 7, provider: "all", tzOffset });
-  return {
-    generated_at: data.generated_at,
-    tz_label: data.tz_label,
-    today: data.today,
-    yesterday: data.yesterday,
-    scan_ms: data.scan_ms,
-    periods: {
-      today: data.periods.today,
-      yesterday: data.periods.yesterday,
-      week: data.periods.week,
-    },
-    top_models_week: (data.models.week || []).slice(0, 5),
-  };
+  return collectReport({ days: 7, provider: "all", tzOffset, summaryOnly: true });
 }
 
-function exportCsvBuffer({ days = 30, provider = "all", tzOffset = null } = {}) {
+function exportCsvBuffer({ days = 30, provider = "all", tzOffset = null, period = "" } = {}) {
+  if (Object.hasOwn(periods, period)) days = periods[period];
   const stats = collectReport({ days, provider, tzOffset });
-  const header = [
-    "date", "weekday", "calls", "sessions", "uncached_input", "cached_input",
-    "cache_write", "output", "reasoning", "total_incl_cache", "fresh_io",
-    "cache_hit_pct", "antigravity_total", "codex_total", "estimated_cost_usd", "cache_savings_usd",
-  ];
+  const header = schema.csv_header;
   const lines = [header.join(",")];
   for (const d of stats.daily) {
+    if (period === "yesterday" && d.day !== stats.yesterday) continue;
+    const status = d.cost_usd === null ? "unavailable" : (d.unpriced_calls ? "partial" : "complete");
     lines.push([
       d.day, d.wd, d.calls, d.sessions, d.uncached, d.cached,
       d.cache_write, d.output, d.reasoning, d.total_all, d.fresh_io,
       d.cache_hit_pct, d.ag_total, d.cx_total, d.cost_usd, d.savings_usd,
+      d.unpriced_calls, status, stats.warnings.length,
     ].join(","));
   }
   return Buffer.from("\ufeff" + lines.join("\r\n") + "\r\n", "utf8");

@@ -5,15 +5,71 @@ const cp = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const nativeScanner = require("./lib/scanner");
-const nativeInventory = require("./lib/inventory");
+const { Worker } = require("node:worker_threads");
+const { hasNativeSqlite } = require("./lib/scanner");
 
+let active = false;
 let statusBarItem = null;
 let dashboardPanel = null;
 let sidebarProvider = null;
 let refreshTimer = null;
 let cachedPython = null;
 let lastSummary = null;
+let summaryVersion = 0;
+let scanWorker = null;
+const pendingScans = new Map();
+const periods = new Set(["today", "yesterday", "week", "month", "quarter"]);
+
+function stopWorker(worker, reason) {
+  if (!worker || worker !== scanWorker) return;
+  scanWorker = null;
+  for (const job of pendingScans.values()) {
+    clearTimeout(job.timer);
+    job.reject(reason);
+  }
+  pendingScans.clear();
+  return worker.terminate();
+}
+
+function startWorker() {
+  const worker = new Worker(path.join(__dirname, "lib", "scan-worker.js"));
+  worker.on("message", ({ id, data, error }) => {
+    if (worker !== scanWorker) return;
+    const job = pendingScans.get(id);
+    if (!job) return;
+    pendingScans.delete(id);
+    clearTimeout(job.timer);
+    if (error !== undefined) job.reject(new Error(error));
+    else job.resolve(data);
+  });
+  worker.on("error", (err) => stopWorker(worker, err));
+  worker.on("messageerror", (err) => stopWorker(worker, err));
+  worker.on("exit", (code) => stopWorker(worker, new Error(`توقّف فحص السجلات (${code}).`)));
+  return worker;
+}
+
+function runScan(command, options) {
+  if (!active) throw new Error("الإضافة غير نشطة.");
+  // Identical requests share one scan. The worker processes different scans serially.
+  const id = JSON.stringify([command, options]);
+  const pending = pendingScans.get(id);
+  if (pending) return pending.promise;
+  const worker = (scanWorker ??= startWorker());
+  const job = {};
+  job.promise = new Promise((resolve, reject) => {
+    job.resolve = resolve;
+    job.reject = reject;
+  });
+  // End before the webview's 46s request timeout, even if a synchronous scan hangs.
+  job.timer = setTimeout(() => stopWorker(worker, new Error("انتهت مهلة فحص السجلات.")), 45000);
+  pendingScans.set(id, job);
+  try {
+    worker.postMessage({ id, command, options });
+  } catch (err) {
+    stopWorker(worker, err);
+  }
+  return job.promise;
+}
 
 function getConfig() {
   return vscode.workspace.getConfiguration("aiUsesReport");
@@ -27,8 +83,10 @@ function fmtTok(n) {
   return String(Math.round(v));
 }
 
-function fmtUsd(v) {
-  return `$${Number(v || 0).toFixed(2)}`;
+function fmtCost(period) {
+  if (period.calls > 0 && (period.cost_usd == null || period.unpriced_calls >= period.calls)) return "غير متاحة";
+  const amount = `≈$${Number(period.cost_usd || 0).toFixed(2)}`;
+  return period.unpriced_calls > 0 ? `${amount} (جزئية)` : amount;
 }
 
 function makeNonce() {
@@ -159,25 +217,29 @@ function updateStatusBar(summary, errorMsg) {
   const t = summary.periods.today;
   const y = summary.periods.yesterday;
   const w = summary.periods.week;
+  const warnings = summary.warnings || [];
 
   let text = "";
-  if (metric === "fresh") text = `$(pulse) ${fmtTok(t.fresh_io)} جديد`;
-  else if (metric === "cost") text = `$(pulse) ${fmtUsd(t.cost_usd)} اليوم`;
-  else if (metric === "calls") text = `$(pulse) ${t.calls} طلب`;
-  else text = `$(pulse) ${fmtTok(t.total_all)} اليوم`;
+  if (metric === "fresh") text = `${fmtTok(t.fresh_io)} جديد`;
+  else if (metric === "cost") text = `تكلفة اليوم ${fmtCost(t)}`;
+  else if (metric === "calls") text = `${t.calls} طلب`;
+  else text = `${fmtTok(t.total_all)} اليوم`;
 
-  statusBarItem.text = text;
+  statusBarItem.text = `${warnings.length ? "$(warning)" : "$(pulse)"} ${text}`;
   const tip = new vscode.MarkdownString(
     [
       `**AiUsesReport** (${summary.generated_at})`,
       "",
-      `- **اليوم:** \`${fmtTok(t.total_all)}\` إجمالي · \`${fmtTok(t.fresh_io)}\` جديد+إخراج · ${t.calls} طلب · ≈${fmtUsd(t.cost_usd)}`,
-      `- **أمس:** \`${fmtTok(y.total_all)}\` إجمالي · ${y.calls} طلب · ≈${fmtUsd(y.cost_usd)}`,
-      `- **آخر 7 أيام:** \`${fmtTok(w.total_all)}\` إجمالي · كاش \`${w.cache_hit_pct.toFixed(1)}%\` · ≈${fmtUsd(w.cost_usd)}`,
+      `- **اليوم:** \`${fmtTok(t.total_all)}\` إجمالي · \`${fmtTok(t.fresh_io)}\` جديد+إخراج · ${t.calls} طلب · التكلفة ${fmtCost(t)}`,
+      `- **أمس:** \`${fmtTok(y.total_all)}\` إجمالي · ${y.calls} طلب · التكلفة ${fmtCost(y)}`,
+      `- **آخر 7 أيام:** \`${fmtTok(w.total_all)}\` إجمالي · كاش \`${w.cache_hit_pct.toFixed(1)}%\` · التكلفة ${fmtCost(w)}`,
       "",
       "_انقر لفتح لوحة التقارير الكاملة._",
     ].join("\n")
   );
+  if (warnings.length) {
+    tip.appendText(`\n\nتنبيهات الفحص (${warnings.length})\n${warnings.slice(0, 3).join("\n")}`);
+  }
   statusBarItem.tooltip = tip;
   statusBarItem.show();
 }
@@ -193,46 +255,52 @@ async function fetchStatsData(context, days, provider) {
   const tzOffset = getConfiguredTzOffset();
   const safeDays = Math.max(1, Math.min(365, Number(days || 7)));
   const safeProvider = ["all", "antigravity", "codex"].includes(provider) ? provider : "all";
-  if (nativeScanner.hasNativeSqlite()) {
-    return nativeScanner.collectReport({ days: safeDays, provider: safeProvider, tzOffset });
+  if (hasNativeSqlite()) {
+    return runScan("stats", { days: safeDays, provider: safeProvider, tzOffset });
   }
   return runBridgeJson(context, ["stats", "--days", String(safeDays), "--provider", safeProvider]);
 }
 
 async function fetchSummaryData(context) {
   const tzOffset = getConfiguredTzOffset();
-  if (nativeScanner.hasNativeSqlite()) {
-    return nativeScanner.collectSummary({ tzOffset });
+  if (hasNativeSqlite()) {
+    return runScan("summary", { tzOffset });
   }
   return runBridgeJson(context, ["summary"]);
 }
 
 async function fetchModelsData(context) {
   const tzOffset = getConfiguredTzOffset();
-  if (nativeScanner.hasNativeSqlite()) {
-    return nativeInventory.collectDeviceModels({ tzOffset });
+  if (hasNativeSqlite()) {
+    return runScan("models", { tzOffset });
   }
   return runBridgeJson(context, ["models"]);
 }
 
-async function fetchCsvBuffer(context, days, provider) {
+async function fetchCsvBuffer(context, days, provider, period) {
   const tzOffset = getConfiguredTzOffset();
   const safeDays = Math.max(1, Math.min(365, Number(days || 30)));
   const safeProvider = ["all", "antigravity", "codex"].includes(provider) ? provider : "all";
-  if (nativeScanner.hasNativeSqlite()) {
-    return nativeScanner.exportCsvBuffer({ days: safeDays, provider: safeProvider, tzOffset });
+  if (hasNativeSqlite()) {
+    return runScan("csv", { days: safeDays, provider: safeProvider, tzOffset, period });
   }
-  return runBridge(context, ["csv", "--days", String(safeDays), "--provider", safeProvider], true);
+  const args = ["csv", "--days", String(safeDays), "--provider", safeProvider];
+  if (period) args.push("--period", period);
+  return runBridge(context, args, true);
 }
 
 async function refreshSummary(context, silent = false) {
+  const version = ++summaryVersion;
   try {
     const summary = await fetchSummaryData(context);
+    if (version !== summaryVersion) return;
     lastSummary = summary;
     updateStatusBar(summary, null);
     if (sidebarProvider) sidebarProvider.postSummary(summary, null);
     return summary;
   } catch (err) {
+    if (version !== summaryVersion) return;
+    lastSummary = null;
     const msg = err instanceof Error ? err.message : String(err);
     updateStatusBar(null, msg);
     if (sidebarProvider) sidebarProvider.postSummary(null, msg);
@@ -243,10 +311,11 @@ async function refreshSummary(context, silent = false) {
   }
 }
 
-async function handleExportCsv(context, days, provider) {
+async function handleExportCsv(context, days, provider, period) {
   const safeDays = Number(days || getConfig().get("defaultDays") || 30);
   const safeProvider = ["all", "antigravity", "codex"].includes(provider) ? provider : "all";
-  const defaultName = `ai-usage-${safeProvider}-${safeDays}d.csv`;
+  const selectedPeriod = periods.has(period) ? period : undefined;
+  const defaultName = `ai-usage-${safeProvider}-${selectedPeriod || safeDays + "d"}.csv`;
   const wsFolder = vscode.workspace.workspaceFolders?.[0]?.uri;
   const defaultUri = wsFolder
     ? vscode.Uri.joinPath(wsFolder, defaultName)
@@ -257,10 +326,10 @@ async function handleExportCsv(context, days, provider) {
     filters: { CSV: ["csv"] },
     saveLabel: "حفظ التقرير",
   });
-  if (!target) return;
+  if (!target || !active) return;
 
   try {
-    const buf = await fetchCsvBuffer(context, safeDays, safeProvider);
+    const buf = await fetchCsvBuffer(context, safeDays, safeProvider, selectedPeriod);
     await vscode.workspace.fs.writeFile(target, new Uint8Array(buf));
     vscode.window.showInformationMessage(`تم حفظ التقرير: ${target.fsPath}`);
   } catch (err) {
@@ -339,21 +408,28 @@ function openDashboard(context, initialView = "usage") {
     }
   });
 
-  dashboardPanel.webview.onDidReceiveMessage(async (msg) => {
-    if (!msg || typeof msg !== "object") return;
+  // A closed and reopened panel starts its own message IDs at 1.
+  const panel = dashboardPanel;
+  const respond = (message) => {
+    if (dashboardPanel === panel) panel.webview.postMessage(message);
+  };
+  panel.webview.onDidReceiveMessage(async (msg) => {
+    if (dashboardPanel !== panel || !msg || typeof msg !== "object") return;
     if (msg.type === "fetchStats") {
       try {
         const days = Math.max(1, Math.min(365, Number(msg.days || 7)));
         const provider = ["all", "antigravity", "codex"].includes(msg.provider) ? msg.provider : "all";
+        const version = provider === "all" ? ++summaryVersion : null;
         const data = await fetchStatsData(context, days, provider);
-        dashboardPanel?.webview.postMessage({ type: "apiResponse", id: msg.id, ok: true, data });
-        if (provider === "all") {
+        respond({ type: "apiResponse", id: msg.id, ok: true, data });
+        if (version === summaryVersion) {
           lastSummary = {
             generated_at: data.generated_at,
             tz_label: data.tz_label,
             today: data.today,
             yesterday: data.yesterday,
             scan_ms: data.scan_ms,
+            warnings: data.warnings || [],
             periods: {
               today: data.periods.today,
               yesterday: data.periods.yesterday,
@@ -365,7 +441,7 @@ function openDashboard(context, initialView = "usage") {
           if (sidebarProvider) sidebarProvider.postSummary(lastSummary, null);
         }
       } catch (err) {
-        dashboardPanel?.webview.postMessage({
+        respond({
           type: "apiResponse",
           id: msg.id,
           ok: false,
@@ -378,9 +454,9 @@ function openDashboard(context, initialView = "usage") {
     if (msg.type === "fetchModels") {
       try {
         const data = await fetchModelsData(context);
-        dashboardPanel?.webview.postMessage({ type: "apiResponse", id: msg.id, ok: true, data });
+        respond({ type: "apiResponse", id: msg.id, ok: true, data });
       } catch (err) {
-        dashboardPanel?.webview.postMessage({
+        respond({
           type: "apiResponse",
           id: msg.id,
           ok: false,
@@ -391,13 +467,17 @@ function openDashboard(context, initialView = "usage") {
     }
 
     if (msg.type === "exportCsv") {
-      await handleExportCsv(context, msg.days, msg.provider);
+      await handleExportCsv(context, msg.days, msg.provider, msg.period);
       return;
     }
 
     if (msg.type === "copyText" && typeof msg.text === "string") {
-      await vscode.env.clipboard.writeText(msg.text);
-      dashboardPanel?.webview.postMessage({ type: "apiResponse", id: msg.id, ok: true, data: { copied: true } });
+      try {
+        await vscode.env.clipboard.writeText(msg.text);
+        respond({ type: "apiResponse", id: msg.id, ok: true, data: { copied: true } });
+      } catch (err) {
+        respond({ type: "apiResponse", id: msg.id, ok: false, error: err.message });
+      }
     }
   });
 
@@ -415,6 +495,9 @@ class SidebarViewProvider {
 
   resolveWebviewView(webviewView) {
     this.view = webviewView;
+    webviewView.onDidDispose(() => {
+      if (this.view === webviewView) this.view = null;
+    });
     const mediaDir = path.join(this.context.extensionPath, "media");
     webviewView.webview.options = {
       enableScripts: true,
@@ -481,6 +564,8 @@ class SidebarViewProvider {
   }
   button:hover { opacity: 0.92; }
   .err { color: var(--vscode-errorForeground); font-size: 11.5px; }
+  .err, [role="status"] { overflow-wrap: anywhere; }
+  [role="status"] strong { color: var(--vscode-editorWarning-foreground); }
   .meta { font-size: 10.5px; color: var(--vscode-descriptionForeground); text-align: center; }
 </style>
 </head>
@@ -531,6 +616,7 @@ function scheduleAutoRefresh(context) {
 }
 
 function activate(context) {
+  active = true;
   statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   statusBarItem.command = "aiUsesReport.openDashboard";
   statusBarItem.text = "$(pulse) AI Tokens";
@@ -569,10 +655,17 @@ function activate(context) {
 }
 
 function deactivate() {
+  active = false;
   if (refreshTimer) {
     clearInterval(refreshTimer);
     refreshTimer = null;
   }
+  summaryVersion++;
+  statusBarItem = null;
+  sidebarProvider = null;
+  dashboardPanel = null;
+  lastSummary = null;
+  return stopWorker(scanWorker, new Error("توقّف فحص السجلات عند إغلاق الإضافة."));
 }
 
 module.exports = { activate, deactivate };

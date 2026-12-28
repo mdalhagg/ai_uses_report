@@ -152,7 +152,7 @@ def main() -> int:
             if f.is_file() and f.suffix == ".js":
                 files_to_pack.append((f, f"extension/lib/{f.name}"))
     for f in sorted((REPO_DIR / "backend").iterdir()):
-        if f.is_file() and f.suffix == ".py":
+        if f.is_file() and (f.suffix == ".py" or f.name in {"rates.json", "report-schema.json"}):
             files_to_pack.append((f, f"extension/backend/{f.name}"))
     for f in sorted((REPO_DIR / "static").iterdir()):
         if f.is_file() and f.suffix in (".html", ".css", ".js"):

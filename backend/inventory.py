@@ -15,6 +15,7 @@ import datetime
 import json
 import os
 import re
+import stat
 import time
 from pathlib import Path
 from typing import Any
@@ -67,12 +68,77 @@ def _price_hint(model: str, rate_doc: dict[str, Any]) -> str:
     return f"${in_m:.2f} / ${out_m:.2f} /M"
 
 
-def _scan_local_weights(tz: datetime.timezone) -> tuple[list[dict[str, Any]], int]:
+_SHARD = re.compile(r"^(.+?)[._-](\d+)-of-(\d+)$", re.I)
+_SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", "llama.cpp", "blobs", ".locks"}
+_MIN_WEIGHT = 10 * 1024 * 1024
+_IS_JUNCTION = getattr(os.path, "isjunction", None)
+
+
+def _model_roots() -> list[tuple[str, Path]]:
+    roots = [("LM Studio", HOME / ".lmstudio")]
+    hf_home = Path(os.environ.get("HF_HOME") or HOME / ".cache" / "huggingface")
+    if os.environ.get("HF_HUB_CACHE"):
+        roots.append(("HuggingFace", Path(os.environ["HF_HUB_CACHE"])))
+    roots.extend([("HuggingFace", hf_home / "hub"), ("HuggingFace", HOME / ".cache" / "huggingface" / "hub")])
+    for entry in os.environ.get("AI_USES_REPORT_MODEL_DIRS", "").split(os.pathsep):
+        if entry.strip():
+            roots.append(("Local Weights", Path(entry.strip()).expanduser()))
+    if os.name == "nt":
+        roots.extend(("Local Weights", Path(f"{drive}:\\{sub}"))
+                     for drive in "CDEFG" for sub in ("ai", "models", "LMStudio", "GGUF"))
+    else:
+        roots.extend(("Local Weights", HOME / sub) for sub in ("ai", "models"))
+    return roots
+
+
+def _weight_groups(folder: Path, filenames: list[str], tool: str):
+    """A shard set is one model. Unrelated files in the same folder stay separate."""
+    groups = {}
+    indexed = {}
+    filenames.sort()
+    for name in filenames:
+        if not name.lower().endswith((".safetensors.index.json", ".bin.index.json")):
+            continue
+        try:
+            index = folder / name
+            if index.stat().st_size > 8 * 1024**2:
+                continue
+            weights = json.loads(index.read_text(encoding="utf-8"))["weight_map"]
+            base = name.removesuffix(".index.json")
+            parts = {part for part in weights.values() if isinstance(part, str)}
+            for part in parts:
+                indexed[part] = (Path(base).stem, len(parts))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            continue  # Filename-based shard grouping still works without a valid index.
+    for filename in filenames:
+        file = folder / filename
+        ext = file.suffix.lower()
+        if ext not in WEIGHT_EXTS or (tool == "LM Studio" and ext not in (".gguf", ".safetensors")):
+            continue
+        shard = _SHARD.match(file.stem)
+        stem = shard[1] if shard else file.stem
+        total = int(shard[3]) if shard else 0
+        if filename in indexed:
+            stem, total = indexed[filename]
+        try:
+            st = file.stat()  # HF snapshots often link individual files to shared blobs.
+            if not stat.S_ISREG(st.st_mode) or (not total and st.st_size < _MIN_WEIGHT):
+                continue
+            identity = (st.st_dev, st.st_ino) if st.st_ino else file.resolve()
+        except (OSError, RuntimeError):
+            continue
+        groups.setdefault((stem, ext, total), []).append((file, identity, st.st_size, st.st_mtime))
+    return groups
+
+
+def _scan_local_weights(tz: datetime.timezone, warnings: list[str]) -> tuple[list[dict[str, Any]], int]:
     items: list[dict[str, Any]] = []
     disk_bytes_total = 0
+    seen_blobs: set[str] = set()
+    seen_manifests: set[str] = set()
 
-    # 1) Ollama manifests (v2 and legacy)
-    ollama_models_root = HOME / ".ollama" / "models"
+    # 1) Ollama manifests (v2 and legacy); shared layers occupy disk only once.
+    ollama_models_root = Path(os.environ.get("OLLAMA_MODELS") or HOME / ".ollama" / "models")
     blobs_dir = ollama_models_root / "blobs"
     for manifest_root in (ollama_models_root / "manifests-v2", ollama_models_root / "manifests"):
         if not manifest_root.exists():
@@ -86,21 +152,29 @@ def _scan_local_weights(tz: datetime.timezone) -> tuple[list[dict[str, Any]], in
                     model_id = "/".join(rel_parts[:-1]) + ":" + rel_parts[-1]
                 else:
                     model_id = f.name
+                if model_id in seen_manifests:
+                    continue
                 data = json.loads(f.read_text(encoding="utf-8", errors="replace"))
                 layers = data.get("layers") or []
                 declared_bytes = sum(int(ly.get("size") or 0) for ly in layers if isinstance(ly, dict))
                 present_bytes = 0
-                all_present = True
+                all_present = bool(layers)
+                selected_blobs = {}
                 for ly in layers:
                     digest = str(ly.get("digest") or "")
-                    if digest.startswith("sha256:"):
+                    if not re.fullmatch(r"sha256:[A-Za-z0-9_-]+", digest):
+                        all_present = False
+                        continue
+                    if digest not in selected_blobs:
                         blob = blobs_dir / ("sha256-" + digest.split(":", 1)[1])
                         if blob.exists():
-                            present_bytes += blob.stat().st_size
+                            selected_blobs[digest] = blob.stat().st_size
+                            present_bytes += selected_blobs[digest]
                         else:
                             all_present = False
                 if all_present and present_bytes > 0:
-                    disk_bytes_total += present_bytes
+                    disk_bytes_total += sum(size for key, size in selected_blobs.items() if key not in seen_blobs)
+                    seen_blobs.update(selected_blobs)
                     status = "on_disk"
                     status_label = "على القرص"
                     size_bytes = present_bytes
@@ -110,6 +184,7 @@ def _scan_local_weights(tz: datetime.timezone) -> tuple[list[dict[str, Any]], in
                     status_label = "Manifest فقط"
                     size_bytes = declared_bytes
                     note = f"تعريف فقط (الأوزان غير موجودة محلياً؛ الحجم المرجعي {_fmt_size(declared_bytes)})"
+                seen_manifests.add(model_id)
                 mt = int(f.stat().st_mtime * 1000)
                 items.append({
                     "id": model_id,
@@ -131,127 +206,90 @@ def _scan_local_weights(tz: datetime.timezone) -> tuple[list[dict[str, Any]], in
             except Exception:
                 continue
 
-    # 2) LM Studio GGUF / safetensors (> 10 MB)
-    lms_root = HOME / ".lmstudio"
-    if lms_root.exists():
-        seen_lms: set[str] = set()
-        for ext in ("*.gguf", "*.safetensors"):
-            for f in sorted(lms_root.rglob(ext)):
-                if not f.is_file():
+    # 2) Bounded discovery, including HF hub/models--org--repo/snapshots/<revision>.
+    seen_dirs: set[Path] = set()
+    seen_groups = set()
+    seen_files = set()
+    for tool, candidate in _model_roots():
+        try:
+            root = candidate.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if root == root.parent or root in seen_dirs:
+            continue
+        for current, dirs, filenames in os.walk(root):
+            folder = Path(current)
+            if folder in seen_dirs:
+                dirs.clear()
+                continue
+            seen_dirs.add(folder)
+            if len(folder.relative_to(root).parts) >= 6:
+                dirs.clear()
+            else:
+                dirs[:] = sorted(d for d in dirs if d.lower() not in _SKIP_DIRS
+                                 and not (_IS_JUNCTION and _IS_JUNCTION(folder / d)))
+            groups = _weight_groups(folder, filenames, tool)
+            if not groups:
+                continue
+            cfg = {}
+            try:
+                config = folder / "config.json"
+                if config.stat().st_size <= 2 * 1024**2:
+                    obj = json.loads(config.read_text(encoding="utf-8"))
+                    if isinstance(obj, dict):
+                        cfg = obj
+            except (OSError, ValueError):
+                pass
+            repo = next((p[8:].replace("--", "/") for p in reversed(folder.parts) if p.startswith("models--")), "")
+            for (stem, ext, total), parts in groups.items():
+                size = sum(part[2] for part in parts)
+                identity = frozenset(part[1] for part in parts)
+                if size < _MIN_WEIGHT or identity in seen_groups:
                     continue
-                try:
-                    sz = f.stat().st_size
-                except OSError:
+                if total and len(parts) != total:
+                    warnings.append(f"مجموعة أوزان غير مكتملة ({len(parts)}/{total}) في {tool}.")
                     continue
-                if sz < 10 * 1024 * 1024:
-                    continue
-                fp = str(f)
-                if fp in seen_lms:
-                    continue
-                seen_lms.add(fp)
-                disk_bytes_total += sz
-                is_bundled = "bundled-models" in fp.lower()
-                is_embed = "embed" in f.name.lower()
-                mt = int(f.stat().st_mtime * 1000)
+                seen_groups.add(identity)
+                for _, key, nbytes, _ in parts:
+                    if key not in seen_files:
+                        disk_bytes_total += nbytes
+                        seen_files.add(key)
+                name = stem
+                if len(groups) == 1:
+                    name = str(cfg.get("model_name") or repo or
+                               (folder.name if stem in ("model", "pytorch_model") else stem))
+                bundled = tool == "LM Studio" and "bundled-models" in str(folder).lower()
+                embed = "embed" in stem.lower()
+                note = f"{len(parts)} ملف أوزان ({ext})"
+                arch = cfg.get("architectures")
+                if isinstance(arch, list) and arch:
+                    note += f" · {arch[0]}"
+                if cfg.get("dtype"):
+                    note += f" · {cfg['dtype']}"
+                if (folder / "llama.cpp").exists():
+                    note += " · يوجد llama.cpp"
                 items.append({
-                    "id": f.stem,
-                    "name": f.parent.name if f.parent.name else f.stem,
+                    "id": name,
+                    "name": name.split("/")[-1],
                     "category": "local",
-                    "tool": "LM Studio",
-                    "status": "bundled" if is_bundled else "on_disk",
-                    "status_label": "مدمج محلياً" if is_bundled else "على القرص",
-                    "size_bytes": sz,
-                    "size_label": _fmt_size(sz),
+                    "tool": tool,
+                    "status": "bundled" if bundled else "on_disk",
+                    "status_label": "مدمج محلياً" if bundled else "على القرص",
+                    "size_bytes": size,
+                    "size_label": _fmt_size(size),
                     "on_disk": True,
                     "calls": 0,
                     "tokens": 0,
-                    "last_seen": _iso_date_from_ms(mt, tz),
-                    "price_label": "محلي (Embedding)" if is_embed else "محلي",
-                    "path": fp,
-                    "note": "نموذج تضمين (Embeddings) مدمج مع LM Studio" if is_embed else "نموذج محلي في LM Studio",
+                    "last_seen": _iso_date_from_ms(int(max(part[3] for part in parts) * 1000), tz),
+                    "price_label": "محلي (Embedding)" if embed else "محلي",
+                    "path": str(folder if len(parts) > 1 else parts[0][0]),
+                    "note": note,
                 })
-
-    # 3) Standalone local model folders (G:\ai, HF_HOME, ~/.cache/huggingface/hub)
-    candidate_roots: list[tuple[str, Path]] = []
-    for drv_letter in ("C", "D", "E", "F", "G"):
-        for sub in ("ai", "AI", "models", "LMStudio", "GGUF"):
-            p = Path(f"{drv_letter}:\\{sub}")
-            if p.exists() and str(p).lower() not in {str(x[1]).lower() for x in candidate_roots}:
-                candidate_roots.append(("Local Weights", p))
-    hf_env = os.environ.get("HF_HOME")
-    if hf_env:
-        hf_p = Path(hf_env) / "hub"
-        if hf_p.exists():
-            candidate_roots.append(("HuggingFace", hf_p))
-    hf_default = HOME / ".cache" / "huggingface" / "hub"
-    if hf_default.exists():
-        candidate_roots.append(("HuggingFace", hf_default))
-
-    # Avoid scanning huge unrelated root/system folders; only check direct dir or depth 2 for config.json + weights
-    seen_dirs: set[str] = set()
-    for tool_label, root in candidate_roots:
-        check_dirs = [root]
-        try:
-            for child in sorted(root.iterdir()):
-                if child.is_dir() and child.name.lower() not in ("llama.cpp", ".git", "__pycache__"):
-                    check_dirs.append(child)
-        except OSError:
-            continue
-
-        for d in check_dirs:
-            norm = str(d.resolve()).lower()
-            if norm in seen_dirs:
-                continue
-            try:
-                direct_files = [f for f in d.iterdir() if f.is_file()]
-            except OSError:
-                continue
-            weights = [f for f in direct_files if f.suffix.lower() in WEIGHT_EXTS and f.stat().st_size >= 10 * 1024 * 1024]
-            if not weights:
-                continue
-            seen_dirs.add(norm)
-            tot_bytes = sum(f.stat().st_size for f in weights)
-            disk_bytes_total += tot_bytes
-            cfg_path = d / "config.json"
-            model_name = d.name
-            arch_note = f"{len(weights)} ملف أوزان ({weights[0].suffix.lower()})"
-            if cfg_path.exists():
-                try:
-                    cfg = json.loads(cfg_path.read_text(encoding="utf-8", errors="replace"))
-                    if cfg.get("model_name"):
-                        model_name = str(cfg["model_name"])
-                    arch = (cfg.get("architectures") or [""])[0]
-                    dtype = cfg.get("dtype") or ""
-                    if arch or dtype:
-                        arch_note = f"{arch} · {dtype}".strip(" ·")
-                except Exception:
-                    pass
-            has_llama = (d / "llama.cpp").exists()
-            if has_llama:
-                arch_note += " · يوجد llama.cpp"
-            mt = int(max(f.stat().st_mtime for f in weights) * 1000)
-            items.append({
-                "id": model_name,
-                "name": model_name.split("/")[-1],
-                "category": "local",
-                "tool": tool_label,
-                "status": "on_disk",
-                "status_label": "على القرص",
-                "size_bytes": tot_bytes,
-                "size_label": _fmt_size(tot_bytes),
-                "on_disk": True,
-                "calls": 0,
-                "tokens": 0,
-                "last_seen": _iso_date_from_ms(mt, tz),
-                "price_label": "محلي",
-                "path": str(d),
-                "note": arch_note,
-            })
-
     return items, disk_bytes_total
 
 
-def _scan_used_models(tz: datetime.timezone, rate_doc: dict[str, Any]) -> list[dict[str, Any]]:
+def _scan_used_models(tz: datetime.timezone, rate_doc: dict[str, Any], tz_offset: float | None,
+                      warnings: list[str]) -> list[dict[str, Any]]:
     agg: dict[tuple[str, str], dict[str, Any]] = {}
     global_enums = load_enum_map()
 
@@ -283,63 +321,62 @@ def _scan_used_models(tz: datetime.timezone, rate_doc: dict[str, Any]) -> list[d
                     if ts_ms > b["last_ms"]:
                         b["last_ms"] = ts_ms
         except Exception:
-            pass
+            warnings.append("تعذرت قراءة بعض السجلات التاريخية لـ Antigravity.")
 
-    # 2) Recent live Antigravity + Codex (last 90 days) — merge/override with fresher counts
+    # 2) Model timestamps come from the full event stream, not the top 50 sessions.
     try:
-        rep = collect_report(days=90, provider="all")
+        rep = collect_report(days=90, provider="all", tz_offset=tz_offset)
+        warnings.extend(rep.get("warnings", []))
         for m in rep["models"]["window"]:
             if m["model"] in ("ag-enum-0", "ag-enum-1050"):
                 continue
             tool = "Antigravity" if m["provider"] == "antigravity" else "Codex"
             k = (tool, m["model"])
-            # Estimate last seen from sessions
-            last_day = ""
-            for s in rep["sessions"]["window"]:
-                if m["model"] in s["models"] and s["provider"] == m["provider"]:
-                    d_max = max(s["days"]) if s["days"] else ""
-                    if d_max > last_day:
-                        last_day = d_max
-            last_ms = 0
-            if last_day:
-                last_ms = int(datetime.datetime.fromisoformat(last_day).replace(tzinfo=tz).timestamp() * 1000)
-
-            b = agg.get(k)
-            if b is None or m["total_all"] > b["tokens"] or last_ms > b["last_ms"]:
-                agg[k] = {
-                    "calls": max(m["calls"], b["calls"] if b else 0),
-                    "tokens": max(m["total_all"], b["tokens"] if b else 0),
-                    "last_ms": max(last_ms, b["last_ms"] if b else 0),
-                    "errors": 0,
-                    "note": f"آخر 90 يوم: {m['calls']} استدعاء · كاش {m['cache_hit_pct']:.1f}%",
-                }
+            previous = agg.get(k, {})
+            last_seen = max(m.get("last_seen") or "", _iso_date_from_ms(previous.get("last_ms"), tz))
+            agg[k] = {
+                "calls": max(m["calls"], previous.get("calls", 0)),
+                "tokens": max(m["total_all"], previous.get("tokens", 0)),
+                "last_seen": last_seen,
+                "errors": 0,
+                "note": f"آخر 90 يوم: {m['calls']} استدعاء · كاش {m['cache_hit_pct']:.1f}%",
+            }
     except Exception:
-        pass
+        warnings.append("تعذرت قراءة سجل الاستخدام الحديث.")
 
-    # 3) Qwen Code usage_record.jsonl
+    # 3) A partial or damaged line must never discard later valid Qwen events.
     if QWEN_USAGE.exists():
+        skipped = 0
         try:
-            for line in QWEN_USAGE.read_text(encoding="utf-8", errors="replace").splitlines():
-                if not line.strip():
-                    continue
-                obj = json.loads(line)
-                ts_ms = int(obj.get("timestamp") or 0)
-                for mname, md in (obj.get("models") or {}).items():
-                    if not isinstance(md, dict):
+            with QWEN_USAGE.open(encoding="utf-8-sig", errors="replace") as stream:
+                for line in stream:
+                    if not line.strip():
                         continue
-                    k = ("Qwen Code", mname)
-                    b = agg.setdefault(k, {"calls": 0, "tokens": 0, "last_ms": 0, "errors": 0, "note": ""})
-                    reqs = int(md.get("requests") or 0)
-                    errs = int(md.get("errors") or 0)
-                    toks = int(md.get("totalTokens") or 0)
-                    b["calls"] += reqs
-                    b["errors"] += errs
-                    b["tokens"] += toks
-                    if ts_ms > b["last_ms"]:
-                        b["last_ms"] = ts_ms
-                    b["note"] = f"{b['calls']} محاولة ({b['errors']} خطأ)" if b["errors"] else f"{b['calls']} طلب"
-        except Exception:
-            pass
+                    try:
+                        obj = json.loads(line)
+                        ts_ms = int(obj.get("timestamp") or 0)
+                        if ts_ms and not _iso_date_from_ms(ts_ms, tz):
+                            raise ValueError("invalid timestamp")
+                        counters = []
+                        for mname, md in obj["models"].items():
+                            values = tuple(float(md.get(key) or 0) for key in ("requests", "errors", "totalTokens"))
+                            if any(not v.is_integer() or not 0 <= v < 2**53 for v in values):
+                                raise ValueError("invalid counter")
+                            counters.append((mname, *map(int, values)))
+                    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+                        skipped += 1
+                        continue
+                    for mname, requests, errors, tokens in counters:
+                        b = agg.setdefault(("Qwen Code", mname), {"calls": 0, "tokens": 0, "last_ms": 0, "errors": 0})
+                        b["calls"] += requests
+                        b["errors"] += errors
+                        b["tokens"] += tokens
+                        b["last_ms"] = max(b["last_ms"], ts_ms)
+                        b["note"] = f"{b['calls']} محاولة ({b['errors']} خطأ)" if b["errors"] else f"{b['calls']} طلب"
+        except OSError:
+            warnings.append("تعذرت قراءة سجل Qwen Code.")
+        if skipped:
+            warnings.append(f"تجاهلنا {skipped} من السطور التالفة في سجل Qwen Code.")
 
     items: list[dict[str, Any]] = []
     for (tool, model_id), b in sorted(agg.items(), key=lambda x: (-x[1]["tokens"], -x[1]["calls"], x[0][1])):
@@ -355,7 +392,7 @@ def _scan_used_models(tz: datetime.timezone, rate_doc: dict[str, Any]) -> list[d
             "on_disk": False,
             "calls": b["calls"],
             "tokens": b["tokens"],
-            "last_seen": _iso_date_from_ms(b["last_ms"], tz),
+            "last_seen": b.get("last_seen") or _iso_date_from_ms(b.get("last_ms"), tz),
             "price_label": _price_hint(model_id, rate_doc) or "غير مسعّر",
             "path": "",
             "note": b["note"],
@@ -363,7 +400,7 @@ def _scan_used_models(tz: datetime.timezone, rate_doc: dict[str, Any]) -> list[d
     return items
 
 
-def _scan_catalog_models(rate_doc: dict[str, Any]) -> list[dict[str, Any]]:
+def _scan_catalog_models(rate_doc: dict[str, Any], tz: datetime.timezone) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
 
     # 1) T3 Code model-manifest.json
@@ -448,7 +485,7 @@ def _scan_catalog_models(rate_doc: dict[str, Any]) -> list[dict[str, Any]]:
                 found_models.add(m_order)
             for m_key in re.findall(r"^\s*(MiniMax-[A-Za-z0-9._\-]+):\s*$", text, re.MULTILINE):
                 found_models.add(m_key)
-            mt = _iso_date_from_ms(int(MINIMAX_CONFIG.stat().st_mtime * 1000), get_local_tz())
+            mt = _iso_date_from_ms(int(MINIMAX_CONFIG.stat().st_mtime * 1000), tz)
             for mid in sorted(found_models):
                 is_def = default_m.endswith(mid)
                 items.append({
@@ -518,9 +555,10 @@ def collect_device_models(tz_offset: float | None = None) -> dict[str, Any]:
     now = datetime.datetime.now(tz)
     rate_doc = load_rates()
 
-    local_items, disk_bytes_total = _scan_local_weights(tz)
-    used_items = _scan_used_models(tz, rate_doc)
-    catalog_items = _scan_catalog_models(rate_doc)
+    warnings: list[str] = []
+    local_items, disk_bytes_total = _scan_local_weights(tz, warnings)
+    used_items = _scan_used_models(tz, rate_doc, tz_offset, warnings)
+    catalog_items = _scan_catalog_models(rate_doc, tz)
     tools = _scan_installed_tools(tz)
 
     all_items = local_items + used_items + catalog_items
@@ -532,6 +570,7 @@ def collect_device_models(tz_offset: float | None = None) -> dict[str, Any]:
         "generated_at": now.strftime("%Y-%m-%d %H:%M:%S"),
         "tz_label": fmt_tz_label(tz),
         "scan_ms": elapsed_ms,
+        "warnings": warnings,
         "summary": {
             "total_entries": len(all_items),
             "unique_models": len(unique_ids),
@@ -539,7 +578,9 @@ def collect_device_models(tz_offset: float | None = None) -> dict[str, Any]:
             "local_on_disk": sum(1 for x in local_items if x["on_disk"]),
             "local_disk_bytes": disk_bytes_total,
             "local_disk_label": _fmt_size(disk_bytes_total),
-            "used_count": len(used_items),
+            "manifest_only_count": sum(x["status"] == "manifest_only" for x in local_items),
+            "used_count": sum(x["status"] == "used" for x in used_items),
+            "failed_count": sum(x["status"] == "used_err" for x in used_items),
             "catalog_count": len(catalog_items),
             "tools_count": len(tools),
         },

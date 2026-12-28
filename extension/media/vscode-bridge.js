@@ -8,14 +8,12 @@
   function callHost(type, payload = {}) {
     return new Promise((resolve, reject) => {
       const id = seq++;
-      pending.set(id, { resolve, reject });
-      vscode.postMessage({ type, id, ...payload });
-      setTimeout(() => {
-        if (pending.has(id)) {
-          pending.delete(id);
-          reject(new Error("انتهت مهلة قراءة البيانات."));
-        }
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error("انتهت مهلة قراءة البيانات."));
       }, 46000);
+      pending.set(id, { resolve, reject, timer });
+      vscode.postMessage({ type, id, ...payload });
     });
   }
 
@@ -23,7 +21,8 @@
     const msg = event.data;
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "apiResponse" && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id);
+      const { resolve, reject, timer } = pending.get(msg.id);
+      clearTimeout(timer);
       pending.delete(msg.id);
       if (msg.ok) resolve(msg.data);
       else reject(new Error(msg.error || "خطأ غير معروف"));
@@ -75,16 +74,14 @@
     const a = ev.target?.closest?.("#csvLink");
     if (!a) return;
     ev.preventDefault();
-    try {
-      const href = a.getAttribute("href") || "/api/export.csv?days=30&provider=all";
-      const u = new URL(href, "http://local.invalid");
-      vscode.postMessage({
-        type: "exportCsv",
-        days: Number(u.searchParams.get("days") || "30"),
-        provider: u.searchParams.get("provider") || "all",
-      });
-    } catch {
-      vscode.postMessage({ type: "exportCsv", days: 30, provider: "all" });
-    }
+    const href = a.getAttribute("href");
+    if (!href || a.getAttribute("aria-disabled") === "true") return;
+    const { searchParams } = new URL(href, "http://local.invalid");
+    vscode.postMessage({
+      type: "exportCsv",
+      days: Number(searchParams.get("days")),
+      provider: searchParams.get("provider"),
+      period: searchParams.get("period"),
+    });
   });
 })();
