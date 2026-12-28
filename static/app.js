@@ -1,26 +1,6 @@
 (() => {
   "use strict";
 
-  const WD_AR = {
-    Sun: "الأحد",
-    Mon: "الإثنين",
-    Tue: "الثلاثاء",
-    Wed: "الأربعاء",
-    Thu: "الخميس",
-    Fri: "الجمعة",
-    Sat: "السبت",
-  };
-
-  const SRC_AR = {
-    "antigravity-t3": "Antigravity (T3 Code)",
-    "antigravity-desktop": "Antigravity (سطح المكتب)",
-    "antigravity-ide": "Antigravity IDE",
-    "antigravity-cli": "Antigravity CLI",
-    "antigravity-acp": "Antigravity ACP",
-    "codex-sessions": "Codex",
-    "codex-archived": "Codex (مؤرشف)",
-  };
-
   const PERIOD_TO_DAYS = {
     today: 7,
     yesterday: 7,
@@ -37,10 +17,9 @@
     quarter: "window",
   };
   const SESSION_PAGE = 50;
-  const PROVIDERS = { all: "كل المزوّدين", codex: "Codex", antigravity: "Antigravity" };
-  const RATE_SOURCES = { bundled: "الأسعار المرفقة", t3: "T3", custom: "ملف الأسعار المحلي" };
 
   const state = {
+    lang: "ar",
     view: "usage", // 'usage' | 'models'
     period: "week",
     provider: "all",
@@ -61,6 +40,11 @@
 
   const $ = (id) => document.getElementById(id);
 
+  function t() {
+    const dict = window.AIUSES_I18N;
+    return (dict && (dict[state.lang] || dict.ar)) || {};
+  }
+
   function cv(name) {
     return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || "#64748b";
   }
@@ -77,18 +61,49 @@
   }
 
   function estimate(row, field = "cost_usd") {
-    if (!row.calls) return "—";
-    if (row.priced === false || row.unpriced_calls >= row.calls || !Number.isFinite(row[field])) return "غير مسعّر";
-    return "$" + row[field].toFixed(2) + (row.unpriced_calls > 0 ? " (جزئي)" : "");
+    const L = t();
+    if (!row || !row.calls) return "—";
+    if (row.priced === false || row.unpriced_calls >= row.calls || !Number.isFinite(row[field])) {
+      return L.unpriced || "غير مسعّر";
+    }
+    return "$" + row[field].toFixed(2) + (row.unpriced_calls > 0 ? (L.partialSuffix || " (جزئي)") : "");
   }
 
   function pricingNote(d) {
-    const sources = (d.rate_sources || []).map((id) => RATE_SOURCES[id]).filter(Boolean);
-    return sources.length ? `تقديرات حسب ${sources.join("، ")}` : "لا تتوفر أسعار مرجعية";
+    const L = t();
+    const map = L.rateSources || {};
+    const sources = (d.rate_sources || []).map((id) => map[id]).filter(Boolean);
+    return sources.length ? L.rateNote(sources.join(state.lang === "ar" ? "، " : ", ")) : L.noRates;
+  }
+
+  function providerLabel(pv) {
+    const L = t();
+    if (pv === "antigravity") return "Antigravity";
+    if (pv === "codex") return "Codex";
+    if (pv === "claude") return "Claude Code";
+    return L.providerAll || "All";
+  }
+
+  function providerBadge(pv) {
+    if (pv === "antigravity") return `<span class="prov-badge prov-ag">Antigravity</span>`;
+    if (pv === "claude") return `<span class="prov-badge prov-cl">Claude Code</span>`;
+    return `<span class="prov-badge prov-cx">Codex</span>`;
+  }
+
+  function providerColor(pv) {
+    if (pv === "antigravity") return "var(--ag)";
+    if (pv === "claude") return "var(--cl)";
+    return "var(--cx)";
+  }
+
+  function srcLabel(source) {
+    const L = t();
+    return (L.src && L.src[source]) || source;
   }
 
   function metricName() {
-    return state.mode === "total" ? "شامل الكاش" : "جديد + إخراج فقط";
+    const L = t();
+    return state.mode === "total" ? L.modeTotal : L.modeFreshLong;
   }
 
   function escapeHtml(s) {
@@ -101,11 +116,12 @@
 
   function periodTitle() {
     const d = state.data;
+    const L = t();
     if (!d) return "";
-    if (state.period === "today") return `اليوم (${d.today})`;
-    if (state.period === "yesterday") return `أمس (${d.yesterday})`;
-    if (state.period === "week") return `آخر 7 أيام (${d.week_start} – ${d.today})`;
-    return `آخر ${d.window_days} يوم (${d.window_start} – ${d.today})`;
+    if (state.period === "today") return L.periodTodayFmt(d.today);
+    if (state.period === "yesterday") return L.periodYestFmt(d.yesterday);
+    if (state.period === "week") return L.periodWeekFmt(d.week_start, d.today);
+    return L.periodWinFmt(d.window_days, d.window_start, d.today);
   }
 
   function safeGetStorage(key) {
@@ -124,17 +140,67 @@
     }
   }
 
+  function updateThemeButton() {
+    const L = t();
+    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+    const btn = $("themeBtn");
+    if (btn) btn.textContent = isDark ? L.themeLight : L.themeDark;
+  }
+
+  function applyStaticI18n() {
+    const L = t();
+    document.documentElement.setAttribute("lang", state.lang);
+    document.documentElement.setAttribute("dir", state.lang === "ar" ? "rtl" : "ltr");
+    if (L.pageTitle) document.title = L.pageTitle;
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      const key = el.dataset.i18n;
+      if (L[key] !== undefined) el.textContent = L[key];
+    });
+    document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+      const key = el.dataset.i18nPlaceholder;
+      if (L[key] !== undefined) el.setAttribute("placeholder", L[key]);
+    });
+    document.querySelectorAll("[data-i18n-aria]").forEach((el) => {
+      const key = el.dataset.i18nAria;
+      if (L[key] !== undefined) el.setAttribute("aria-label", L[key]);
+    });
+    document.querySelectorAll("[data-i18n-title]").forEach((el) => {
+      const key = el.dataset.i18nTitle;
+      if (L[key] !== undefined) el.setAttribute("title", L[key]);
+    });
+    const langBtn = $("langBtn");
+    if (langBtn) {
+      langBtn.textContent = L.langToggle || (state.lang === "ar" ? "EN" : "ع");
+      langBtn.setAttribute("title", L.langToggleTitle || "");
+    }
+    updateThemeButton();
+  }
+
+  function initLang() {
+    const init = window.__INITIAL_LANG__ || safeGetStorage("aiuses_lang") || "ar";
+    state.lang = init === "en" ? "en" : "ar";
+    applyStaticI18n();
+  }
+
+  function setLang(lang, persist = true) {
+    state.lang = lang === "en" ? "en" : "ar";
+    if (persist) safeSetStorage("aiuses_lang", state.lang);
+    applyStaticI18n();
+    if (state.invData) updateToolOptions(state.invData.available_tools || []);
+    renderAll();
+  }
+
   function initTheme() {
     if (window.__VSCODE_THEME__) {
       const dark = window.__VSCODE_THEME__ === "dark";
       document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
-      $("themeBtn").textContent = dark ? "الوضع الفاتح" : "الوضع الداكن";
+      updateThemeButton();
       return;
     }
     const saved = safeGetStorage("aiuses_theme");
     const dark = saved ? saved === "dark" : false;
     document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
-    $("themeBtn").textContent = dark ? "الوضع الفاتح" : "الوضع الداكن";
+    updateThemeButton();
   }
 
   function toggleTheme() {
@@ -142,7 +208,7 @@
     const next = isDark ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", next);
     safeSetStorage("aiuses_theme", next);
-    $("themeBtn").textContent = next === "dark" ? "الوضع الفاتح" : "الوضع الداكن";
+    updateThemeButton();
     renderAll();
   }
 
@@ -170,6 +236,7 @@
     $("refreshBtn").disabled = loading;
     const ready = !loading && state.view === "usage" && !!state.data;
     $("copyBtn").disabled = !ready;
+    if ($("htmlReportBtn")) $("htmlReportBtn").disabled = !ready;
     const link = $("csvLink");
     link.setAttribute("aria-disabled", String(!ready));
     if (ready) {
@@ -183,7 +250,7 @@
   }
 
   async function loadView(force = false) {
-    // A cached selection must also supersede any older request still in flight.
+    const L = t();
     const id = ++state.requestId;
     const { view, provider, period } = state;
     const usage = view === "usage";
@@ -200,7 +267,7 @@
     try {
       if (force || !cached) {
         setLoading(true);
-        $("statusLine").textContent = usage ? "جارٍ فحص السجلات…" : "جارٍ جرد النماذج…";
+        $("statusLine").textContent = usage ? L.scanningLogs : L.scanningModels;
         const url = usage ? `/api/stats?days=${days}&provider=${encodeURIComponent(provider)}` : "/api/models";
         const res = await fetch(url, { cache: "no-store", signal: window.AbortSignal?.timeout?.(46000) });
         if (id !== state.requestId) return;
@@ -210,7 +277,7 @@
         if (json.error) throw new Error(json.error);
         if (usage) {
           if (json.window_days !== days || json.provider_filter !== provider) {
-            throw new Error("التقرير المستلم لا يطابق التصفية الحالية");
+            throw new Error(L.errMismatch);
           }
           state.data = json;
         } else {
@@ -226,22 +293,20 @@
       else state.invData = null;
       $(usage ? "usageView" : "modelsView").classList.add("hidden");
       $("warnBanner").classList.add("hidden");
-      const reason = err.name === "TimeoutError" ? "انتهت مهلة قراءة البيانات" : err.message;
-      $("errorText").textContent = `${usage ? "تعذّر تحديث الاستهلاك" : "تعذّر جرد النماذج"} (${reason}).`;
+      const reason = err.name === "TimeoutError" ? L.errTimeout : err.message;
+      $("errorText").textContent = L.errPrefix(usage, reason);
       $("errorBanner").classList.remove("hidden");
-      $("statusLine").textContent = "تعذّر التحديث";
+      $("statusLine").textContent = L.refreshFailed;
     } finally {
       if (id === state.requestId) setLoading(false);
     }
   }
 
   function renderWarnings(d, period) {
+    const L = t();
     const warnings = [...new Set(d.warnings || [])];
     if (period?.unpriced_calls) {
-      const coverage = period.unpriced_calls === period.calls
-        ? "لا يمكن تقدير التكلفة أو التوفير لهذه الفترة."
-        : "التكلفة والتوفير يشملان الطلبات المسعّرة فقط.";
-      warnings.unshift(`${pricingNote(d)}. ${fmtInt(period.unpriced_calls)} طلب غير مسعّر. ${coverage}`);
+      warnings.unshift(L.warnUnpriced(pricingNote(d), fmtInt(period.unpriced_calls), period.unpriced_calls === period.calls));
     }
     $("warnBanner").textContent = warnings.join("\n");
     $("warnBanner").classList.toggle("hidden", !warnings.length);
@@ -249,31 +314,39 @@
 
   function renderStatus() {
     const d = state.data;
-    $("statusLine").innerHTML = `آخر فحص <span class="num">${escapeHtml(d.generated_at)}</span> (<span class="num">${escapeHtml(d.tz_label)}</span>) — <span class="num">${d.scan_ms}ms</span>`;
+    const L = t();
+    $("statusLine").innerHTML = L.lastScan(escapeHtml(d.generated_at), escapeHtml(d.tz_label), d.scan_ms);
     renderWarnings(d, d.periods[PERIOD_TO_KEY[state.period]]);
     $("rateSources").textContent = pricingNote(d);
 
     $("sourcesHealth").innerHTML = (d.sources_status || [])
       .map(
         (s) =>
-          `<span><span class="src-dot ${s.available ? "" : "off"}"></span><bdi>${escapeHtml(SRC_AR[s.label] || s.label)}</bdi> (<span class="num">${s.files}</span>)</span>`
+          `<span><span class="src-dot ${s.available ? "" : "off"}"></span><bdi>${escapeHtml(srcLabel(s.label))}</bdi> (<span class="num">${s.files}</span>)</span>`
       )
       .join("");
   }
 
   function renderLedger() {
     const d = state.data;
+    const L = t();
     const pKey = PERIOD_TO_KEY[state.period];
     const p = d.periods[pKey];
     const k = state.mode === "total" ? "total_all" : "fresh_io";
     $("heroLabel").textContent = `${periodTitle()} — ${metricName()}`;
     $("heroValue").textContent = fmtTok(p[k]);
-    $("heroUnit").textContent = "توكن";
+    $("heroUnit").textContent = L.unitToken;
 
     const deltaEl = $("heroDelta");
     if (state.period === "today" && d.periods.yesterday[k] > 0) {
       const pct = ((d.periods.today[k] - d.periods.yesterday[k]) / d.periods.yesterday[k]) * 100;
-      deltaEl.textContent = `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}% عن أمس`;
+      deltaEl.textContent = L.deltaYest(pct);
+      deltaEl.className = `delta num ${pct > 0 ? "up" : ""}`;
+      deltaEl.classList.remove("hidden");
+    } else if (state.period === "week" && d.previous_periods?.week?.[k] > 0) {
+      const prev = d.previous_periods.week[k];
+      const pct = ((d.periods.week[k] - prev) / prev) * 100;
+      deltaEl.textContent = L.deltaPrevWeek(pct);
       deltaEl.className = `delta num ${pct > 0 ? "up" : ""}`;
       deltaEl.classList.remove("hidden");
     } else {
@@ -282,48 +355,75 @@
 
     const rateHr = p[k] / Math.max(1, p.active_hours);
     const divisor = state.period === "week" ? 7 : state.period === "month" ? 30 : state.period === "quarter" ? 90 : 1;
-    const ratePart =
-      divisor > 1
-        ? `متوسط <span class="num">${fmtTok(p[k] / divisor)}</span> يومياً (${p.active_days} يوم نشط)`
-        : `المعدل <span class="num">${fmtTok(rateHr)}</span> في الساعة (${p.active_hours} س نشطة)`;
-    $("heroMeta").innerHTML = `${fmtInt(p.calls)} استدعاء عبر ${fmtInt(p.sessions)} جلسة — ${ratePart}`;
+    $("heroMeta").innerHTML = divisor > 1
+      ? L.heroMetaMulti(fmtInt(p.calls), fmtInt(p.sessions), fmtTok(p[k] / divisor), p.active_days)
+      : L.heroMetaSingle(fmtInt(p.calls), fmtInt(p.sessions), fmtTok(rateHr), p.active_hours);
 
-    const t = d.periods.today;
-    const y = d.periods.yesterday;
-    $("kpiToday").textContent = fmtTok(t[k]);
-    $("kpiTodaySub").innerHTML = `<span class="num">${fmtInt(t.calls)}</span> طلب — <span class="num">${fmtTok(t[k] / Math.max(1, t.active_hours))}</span> / ساعة`;
+    const tDay = d.periods.today;
+    const yDay = d.periods.yesterday;
+    $("kpiToday").textContent = fmtTok(tDay[k]);
+    $("kpiTodaySub").innerHTML = L.kpiSub(fmtInt(tDay.calls), fmtTok(tDay[k] / Math.max(1, tDay.active_hours)));
 
-    $("kpiYesterday").textContent = fmtTok(y[k]);
-    $("kpiYesterdaySub").innerHTML = `<span class="num">${fmtInt(y.calls)}</span> طلب — <span class="num">${fmtTok(y[k] / Math.max(1, y.active_hours))}</span> / ساعة`;
+    $("kpiYesterday").textContent = fmtTok(yDay[k]);
+    $("kpiYesterdaySub").innerHTML = L.kpiSub(fmtInt(yDay.calls), fmtTok(yDay[k] / Math.max(1, yDay.active_hours)));
 
     $("kpiCache").textContent = `${p.cache_hit_pct.toFixed(1)}%`;
-    $("kpiCacheSub").textContent = `التوفير التقديري ${estimate(p, "savings_usd")}`;
+    $("kpiCacheSub").textContent = L.savingsSub(estimate(p, "savings_usd"));
 
     $("kpiCost").textContent = estimate(p);
-    $("kpiCostSub").textContent = p.calls
-      ? `${fmtInt(p.calls - p.unpriced_calls)} من ${fmtInt(p.calls)} طلب مسعّر`
-      : "لا توجد طلبات";
+    $("kpiCostSub").textContent = L.pricedSub(fmtInt(p.calls - p.unpriced_calls), fmtInt(p.calls));
+  }
+
+  function renderBurnStrip() {
+    if (!$("burn5hVal")) return;
+    const d = state.data;
+    const L = t();
+    const k = state.mode === "total" ? "total_all" : "fresh_io";
+    const rk = state.mode === "total" ? "rate_per_hour_total" : "rate_per_hour_fresh";
+    const b5 = d.burn_rate?.last_5h || { calls: 0, total_all: 0, fresh_io: 0, rate_per_hour_total: 0, rate_per_hour_fresh: 0 };
+    const b24 = d.burn_rate?.last_24h || { calls: 0, total_all: 0, fresh_io: 0, rate_per_hour_total: 0, rate_per_hour_fresh: 0 };
+    const maxRef = Math.max(1, b24[k]);
+
+    $("burn5hVal").textContent = fmtTok(b5[k]);
+    $("burn5hBar").style.width = `${Math.min(100, b5[k] > 0 ? Math.max(4, (b5[k] / maxRef) * 100) : 0)}%`;
+    $("burn5hSub").innerHTML = L.burnSub(fmtInt(b5.calls), fmtTok(b5[rk] || 0), escapeHtml(estimate(b5)));
+
+    $("burn24hVal").textContent = fmtTok(b24[k]);
+    const weekAvgDay = Math.max(1, (d.periods.week?.[k] || 0) / 7);
+    $("burn24hBar").style.width = `${Math.min(100, b24[k] > 0 ? Math.max(4, (b24[k] / Math.max(b24[k], weekAvgDay)) * 100) : 0)}%`;
+    $("burn24hSub").innerHTML = L.burnSub(fmtInt(b24.calls), fmtTok(b24[rk] || 0), escapeHtml(estimate(b24)));
+
+    const curW = d.periods.week?.[k] || 0;
+    const prevW = d.previous_periods?.week?.[k] || 0;
+    const deltaEl = $("burnPaceDelta");
+    if (prevW > 0) {
+      const pct = ((curW - prevW) / prevW) * 100;
+      deltaEl.textContent = `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%`;
+      deltaEl.className = `delta num ${pct > 0 ? "up" : ""}`;
+      deltaEl.classList.remove("hidden");
+      $("burnPaceSub").innerHTML = L.paceSub(fmtTok(curW), fmtTok(prevW));
+    } else {
+      deltaEl.classList.add("hidden");
+      $("burnPaceSub").textContent = L.paceNoPrev;
+    }
   }
 
   function renderDailyChart() {
     const d = state.data;
+    const L = t();
     const days = d.daily || [];
     const svg = $("dailySvg");
-    const W = 1000,
-      H = 250,
-      padL = 56,
-      padR = 16,
-      padT = 26,
-      padB = 40;
+    const W = 1000, H = 250, padL = 56, padR = 16, padT = 26, padB = 40;
     const cw = W - padL - padR;
     const ch = H - padT - padB;
 
     const totK = state.mode === "total" ? "total_all" : "fresh_io";
     const agK = state.mode === "total" ? "ag_total" : "ag_fresh";
     const cxK = state.mode === "total" ? "cx_total" : "cx_fresh";
+    const clK = state.mode === "total" ? "cl_total" : "cl_fresh";
 
-    $("dailyTitle").textContent = `الاستهلاك اليومي (${d.window_start} – ${d.today})`;
-    $("dailySub").textContent = state.mode === "total" ? "إجمالي التوكنز شامل الكاش" : "الإدخال الجديد والإخراج فقط (بدون الكاش)";
+    $("dailyTitle").textContent = `${L.dailyTitleBase} (${d.window_start} – ${d.today})`;
+    $("dailySub").textContent = state.mode === "total" ? L.dailySubTotal : L.dailySubFresh;
 
     const maxV = Math.max(1, ...days.map((x) => x[totK])) * 1.15;
     const weekAvg = d.periods.week[totK] / 7;
@@ -337,6 +437,7 @@
     const cInk = cv("--ink");
     const cAg = cv("--ag");
     const cCx = cv("--cx");
+    const cCl = cv("--cl");
     const cPeak = cv("--peak");
     const cSurface = cv("--surface");
 
@@ -354,26 +455,32 @@
     days.forEach((row, idx) => {
       const cx = padL + idx * slotW + slotW / 2;
       const bx = cx - barW / 2;
-      const agV = row[agK];
-      const cxV = row[cxK];
-      const totV = agV + cxV;
+      const agV = row[agK] || 0;
+      const cxV = row[cxK] || 0;
+      const clV = row[clK] || 0;
+      const totV = agV + cxV + clV;
       const op = idx >= weekStartIdx ? 1 : 0.72;
 
       const agH = (agV / maxV) * ch;
       const cxH = (cxV / maxV) * ch;
-      const agY = padT + ch - agH;
-      const cxY = agY - cxH;
+      const clH = (clV / maxV) * ch;
+      let topY = padT + ch;
 
       if (agV > 0) {
-        s += `<rect x="${bx}" y="${agY}" width="${barW}" height="${Math.max(1.5, agH)}" rx="${cxV > 0 ? 0 : 3}" fill="${cAg}" opacity="${op}"/>`;
+        topY -= agH;
+        s += `<rect x="${bx}" y="${topY}" width="${barW}" height="${Math.max(1.5, agH)}" rx="${cxV + clV > 0 ? 0 : 3}" fill="${cAg}" opacity="${op}"/>`;
       }
       if (cxV > 0) {
-        s += `<rect x="${bx}" y="${cxY}" width="${barW}" height="${Math.max(1.5, cxH)}" rx="3" fill="${cCx}" opacity="${op}"/>`;
+        topY -= cxH;
+        s += `<rect x="${bx}" y="${topY}" width="${barW}" height="${Math.max(1.5, cxH)}" rx="${clV > 0 ? 0 : 3}" fill="${cCx}" opacity="${op}"/>`;
+      }
+      if (clV > 0) {
+        topY -= clH;
+        s += `<rect x="${bx}" y="${topY}" width="${barW}" height="${Math.max(1.5, clH)}" rx="3" fill="${cCl}" opacity="${op}"/>`;
       }
 
       if (totV > 0 && (days.length <= 14 || totV >= maxV * 0.42 || idx === days.length - 1)) {
-        const topY = Math.min(agY, cxV > 0 ? cxY : agY) - 6;
-        s += `<text x="${cx}" y="${topY}" text-anchor="middle" direction="ltr" font-size="10.5" font-weight="600" fill="${cInk}" class="num">${fmtTok(totV)}</text>`;
+        s += `<text x="${cx}" y="${topY - 6}" text-anchor="middle" direction="ltr" font-size="10.5" font-weight="600" fill="${cInk}" class="num">${fmtTok(totV)}</text>`;
       } else if (totV === 0 && days.length <= 10) {
         s += `<text x="${cx}" y="${padT + ch - 5}" text-anchor="middle" font-size="10" fill="${cMuted}">—</text>`;
       }
@@ -382,7 +489,7 @@
         const isLast = idx === days.length - 1;
         s += `<text x="${cx}" y="${H - 18}" text-anchor="middle" font-size="10.5" font-weight="${isLast ? 700 : 500}" fill="${isLast ? cInk : cMuted}" class="num">${row.day.slice(5)}</text>`;
         if (days.length <= 10) {
-          s += `<text x="${cx}" y="${H - 4}" text-anchor="middle" font-size="10" fill="${cMuted}">${WD_AR[row.wd] || row.wd}</text>`;
+          s += `<text x="${cx}" y="${H - 4}" text-anchor="middle" font-size="10" fill="${cMuted}">${(L.wd && L.wd[row.wd]) || row.wd}</text>`;
         }
       }
       s += `<rect x="${padL + idx * slotW}" y="${padT}" width="${slotW}" height="${ch + 34}" fill="transparent" style="cursor:pointer" data-idx="${idx}" class="dhit"/>`;
@@ -401,14 +508,15 @@
         const row = days[+el.dataset.idx];
         showTT(
           ev,
-          `<div class="tt-head">${WD_AR[row.wd] || row.wd} <span class="num">${row.day}</span></div>
-           <div class="tt-row"><span>الإجمالي</span><span class="num">${fmtTok(row.total_all)}</span></div>
-           <div class="tt-row"><span>جديد + إخراج</span><span class="num">${fmtTok(row.fresh_io)}</span></div>
-           <div class="tt-row"><span>Antigravity</span><span class="num">${fmtTok(row[agK])}</span></div>
-           <div class="tt-row"><span>Codex</span><span class="num">${fmtTok(row[cxK])}</span></div>
-           <div class="tt-row"><span>الطلبات</span><span class="num">${fmtInt(row.calls)}</span></div>
-           <div class="tt-row"><span>الكاش</span><span class="num">${row.cache_hit_pct.toFixed(1)}%</span></div>
-           <div class="tt-row"><span>التكلفة*</span><span class="num">${estimate(row)}</span></div>`
+          `<div class="tt-head">${(L.wd && L.wd[row.wd]) || row.wd} <span class="num">${row.day}</span></div>
+           <div class="tt-row"><span>${L.ttTotal}</span><span class="num">${fmtTok(row.total_all)}</span></div>
+           <div class="tt-row"><span>${L.ttFresh}</span><span class="num">${fmtTok(row.fresh_io)}</span></div>
+           <div class="tt-row"><span>Antigravity</span><span class="num">${fmtTok(row[agK] || 0)}</span></div>
+           <div class="tt-row"><span>Codex</span><span class="num">${fmtTok(row[cxK] || 0)}</span></div>
+           <div class="tt-row"><span>Claude Code</span><span class="num">${fmtTok(row[clK] || 0)}</span></div>
+           <div class="tt-row"><span>${L.ttCalls}</span><span class="num">${fmtInt(row.calls)}</span></div>
+           <div class="tt-row"><span>${L.ttCache}</span><span class="num">${row.cache_hit_pct.toFixed(1)}%</span></div>
+           <div class="tt-row"><span>${L.ttCost}</span><span class="num">${estimate(row)}</span></div>`
         );
       });
       el.addEventListener("mouseleave", hideTT);
@@ -417,16 +525,12 @@
 
   function renderHourlyChart() {
     const d = state.data;
+    const L = t();
     const hT = d.hourly[d.today] || [];
     const hY = d.hourly[d.yesterday] || [];
     const k = state.mode === "total" ? "total" : "fresh";
     const svg = $("hourlySvg");
-    const W = 640,
-      H = 210,
-      padL = 48,
-      padR = 12,
-      padT = 16,
-      padB = 26;
+    const W = 640, H = 210, padL = 48, padR = 12, padT = 16, padB = 26;
     const cw = W - padL - padR;
     const ch = H - padT - padB;
     const maxV = Math.max(1, ...hT.map((x) => x[k]), ...hY.map((x) => x[k])) * 1.15;
@@ -472,9 +576,9 @@
         const b = hY[h] || { total: 0, fresh: 0, calls: 0 };
         showTT(
           ev,
-          `<div class="tt-head">الساعة <span class="num">${String(h).padStart(2, "0")}:00</span></div>
-           <div class="tt-row"><span>اليوم</span><span class="num">${fmtTok(a[k])} (${a.calls})</span></div>
-           <div class="tt-row"><span>أمس</span><span class="num">${fmtTok(b[k])} (${b.calls})</span></div>`
+          `<div class="tt-head">${L.ttHour} <span class="num">${String(h).padStart(2, "0")}:00</span></div>
+           <div class="tt-row"><span>${L.ttToday}</span><span class="num">${fmtTok(a[k])} (${a.calls})</span></div>
+           <div class="tt-row"><span>${L.ttYesterday}</span><span class="num">${fmtTok(b[k])} (${b.calls})</span></div>`
         );
       });
       el.addEventListener("mouseleave", hideTT);
@@ -482,6 +586,7 @@
   }
 
   function renderSources() {
+    const L = t();
     const pKey = PERIOD_TO_KEY[state.period];
     const p = state.data.periods[pKey];
     const k = state.mode === "total" ? "total_all" : "fresh_io";
@@ -490,20 +595,24 @@
     $("sourcesSub").textContent = periodTitle();
 
     if (!rows.length) {
-      $("sourcesList").innerHTML = `<div class="empty-cell">لا توجد بيانات مسجّلة في هذه الفترة.</div>`;
+      $("sourcesList").innerHTML = `<div class="empty-cell">${L.noDataPeriod}</div>`;
     } else {
       $("sourcesList").innerHTML = rows
         .map((r) => {
           const pct = (r[k] / denom) * 100;
-          const color = r.source.startsWith("codex") ? "var(--cx)" : "var(--ag)";
+          const color = r.source.startsWith("codex")
+            ? "var(--cx)"
+            : r.source.startsWith("claude")
+              ? "var(--cl)"
+              : "var(--ag)";
           return `<div class="src-item">
             <div class="src-top">
-              <span>${escapeHtml(SRC_AR[r.source] || r.source)}</span>
+              <span>${escapeHtml(srcLabel(r.source))}</span>
               <span class="num">${fmtTok(r[k])} (${pct.toFixed(1)}%)</span>
             </div>
             <div class="src-bar"><span style="width:${Math.min(100, pct)}%;background:${color}"></span></div>
             <div class="src-meta">
-              <span><span class="num">${fmtInt(r.sessions)}</span> جلسة / <span class="num">${fmtInt(r.calls)}</span> طلب</span>
+              <span>${L.sessMeta(fmtInt(r.sessions), fmtInt(r.calls))}</span>
               <span class="num">${estimate(r)}</span>
             </div>
           </div>`;
@@ -512,19 +621,21 @@
     }
 
     $("outputBreakdown").innerHTML = `
-      <div class="meter-row"><span>إدخال جديد (غير مخبّأ)</span><strong class="num">${fmtTok(p.uncached)}</strong></div>
-      <div class="meter-row"><span>إدخال من الكاش</span><strong class="num">${fmtTok(p.cached)}</strong></div>
-      <div class="meter-row"><span>الإخراج الكلي</span><strong class="num">${fmtTok(p.output)}</strong></div>
-      <div class="meter-row"><span>منه توكنز التفكير</span><strong class="num">${fmtTok(p.reasoning)} (${p.reas_pct.toFixed(1)}%)</strong></div>
+      <div class="meter-row"><span>${L.meterUncached}</span><strong class="num">${fmtTok(p.uncached)}</strong></div>
+      <div class="meter-row"><span>${L.meterCached}</span><strong class="num">${fmtTok(p.cached)}</strong></div>
+      <div class="meter-row"><span>${L.meterOutput}</span><strong class="num">${fmtTok(p.output)}</strong></div>
+      <div class="meter-row"><span>${L.meterReasoning}</span><strong class="num">${fmtTok(p.reasoning)} (${p.reas_pct.toFixed(1)}%)</strong></div>
     `;
   }
 
   function renderHeatmap() {
     const d = state.data;
+    const L = t();
     const days = d.daily || [];
     const k = state.mode === "total" ? "total_all" : "fresh_io";
     const maxV = Math.max(1, ...days.map((x) => x[k]));
-    $("heatmapSub").textContent = `${d.window_start} – ${d.today} (${days.length} يوم)`;
+    const dayUnit = state.lang === "ar" ? "يوم" : "days";
+    $("heatmapSub").textContent = `${d.window_start} – ${d.today} (${days.length} ${dayUnit})`;
 
     $("heatmapGrid").innerHTML = days
       .map((row, idx) => {
@@ -547,16 +658,52 @@
           showTT(
             ev,
             `<div class="tt-head"><span class="num">${row.day}</span></div>
-             <div class="tt-row"><span>الاستهلاك</span><span class="num">${fmtTok(row[k])}</span></div>
-             <div class="tt-row"><span>الطلبات</span><span class="num">${fmtInt(row.calls)}</span></div>
-             <div class="tt-row"><span>التكلفة*</span><span class="num">${estimate(row)}</span></div>`
+             <div class="tt-row"><span>${L.ttUsage}</span><span class="num">${fmtTok(row[k])}</span></div>
+             <div class="tt-row"><span>${L.ttCalls}</span><span class="num">${fmtInt(row.calls)}</span></div>
+             <div class="tt-row"><span>${L.ttCost}</span><span class="num">${estimate(row)}</span></div>`
           );
         });
         el.addEventListener("mouseleave", hideTT);
       });
   }
 
+  function renderProjects() {
+    if (!$("projectsBody")) return;
+    const L = t();
+    const pKey = PERIOD_TO_KEY[state.period];
+    const p = state.data.periods[pKey];
+    const k = state.mode === "total" ? "total_all" : "fresh_io";
+    const denom = Math.max(1, p[k]);
+    const rows = [...((state.data.projects && state.data.projects[pKey]) || [])].sort((a, b) => b[k] - a[k]);
+    $("projectsSub").textContent = periodTitle();
+
+    if (!rows.length) {
+      $("projectsBody").innerHTML = `<tr><td colspan="7" class="empty-cell">${L.projectsEmpty}</td></tr>`;
+      return;
+    }
+
+    $("projectsBody").innerHTML = rows
+      .slice(0, 20)
+      .map((row) => {
+        const pct = (row[k] / denom) * 100;
+        const label = row.project ? escapeHtml(row.project) : escapeHtml(L.projectUnassigned);
+        const badges = (row.providers || []).map((pv) => providerBadge(pv)).join("");
+        const barCol = row.providers?.length === 1 ? providerColor(row.providers[0]) : "var(--ag)";
+        return `<tr>
+          <td><span class="${row.project ? "proj-name" : ""}" title="${label}">${label}</span></td>
+          <td>${badges || "—"}</td>
+          <td class="num">${fmtInt(row.calls)}</td>
+          <td class="num">${fmtInt(row.sessions)}</td>
+          <td><span class="num">${pct.toFixed(1)}%</span><span class="share-track"><span class="share-fill" style="width:${Math.min(100, pct)}%;background:${barCol}"></span></span></td>
+          <td class="num">${fmtTok(row[k])}</td>
+          <td class="num">${estimate(row)}</td>
+        </tr>`;
+      })
+      .join("");
+  }
+
   function renderModels() {
+    const L = t();
     const pKey = PERIOD_TO_KEY[state.period];
     const p = state.data.periods[pKey];
     const k = state.mode === "total" ? "total_all" : "fresh_io";
@@ -579,20 +726,16 @@
     });
 
     if (!rows.length) {
-      $("modelsBody").innerHTML = `<tr><td colspan="8" class="empty-cell">لا توجد استدعاءات في هذه الفترة.</td></tr>`;
+      $("modelsBody").innerHTML = `<tr><td colspan="8" class="empty-cell">${L.noCallsPeriod}</td></tr>`;
       return;
     }
 
     $("modelsBody").innerHTML = rows
       .map((m) => {
         const pct = (m[k] / denom) * 100;
-        const barCol = m.provider === "antigravity" ? "var(--ag)" : "var(--cx)";
-        const tag =
-          m.provider === "antigravity"
-            ? `<span class="prov-badge prov-ag">Antigravity</span>`
-            : `<span class="prov-badge prov-cx">Codex</span>`;
+        const barCol = providerColor(m.provider);
         return `<tr>
-          <td><span class="model-id">${escapeHtml(m.model)}</span>${tag}</td>
+          <td><span class="model-id">${escapeHtml(m.model)}</span>${providerBadge(m.provider)}</td>
           <td class="num">${fmtInt(m.calls)}</td>
           <td><span class="num">${pct.toFixed(1)}%</span><span class="share-track"><span class="share-fill" style="width:${Math.min(100, pct)}%;background:${barCol}"></span></span></td>
           <td class="num">${fmtTok(m.uncached)}</td>
@@ -606,6 +749,7 @@
   }
 
   function renderSessions() {
+    const L = t();
     const pKey = PERIOD_TO_KEY[state.period];
     const allRows = state.data.sessions[pKey] || [];
     const q = state.search.trim().toLowerCase();
@@ -614,29 +758,37 @@
           (s) =>
             s.session_full.toLowerCase().includes(q) ||
             (s.title || "").toLowerCase().includes(q) ||
+            (s.project || "").toLowerCase().includes(q) ||
             s.models.some((m) => m.toLowerCase().includes(q)) ||
-            (SRC_AR[s.source] || s.source).toLowerCase().includes(q)
+            srcLabel(s.source).toLowerCase().includes(q)
         )
       : [...allRows];
     const k = state.mode === "total" ? "total_all" : "fresh_io";
     rows.sort((a, b) => b[k] - a[k]);
     const visible = rows.slice(0, state.sessionLimit);
-    $("sessionsSub").textContent = `${periodTitle()} — ${metricName()} — عرض ${fmtInt(visible.length)} من ${fmtInt(rows.length)} جلسة`
-      + (q ? ` مطابقة للبحث (الإجمالي ${fmtInt(allRows.length)})` : "");
+    $("sessionsSub").textContent = L.sessionsSubFmt(
+      periodTitle(),
+      metricName(),
+      fmtInt(visible.length),
+      fmtInt(rows.length),
+      !!q,
+      fmtInt(allRows.length)
+    );
     $("moreSessions").classList.toggle("hidden", visible.length >= rows.length);
 
     if (!rows.length) {
-      $("sessionsBody").innerHTML = `<tr><td colspan="9" class="empty-cell">${q ? "لا توجد نتائج مطابقة للبحث." : "لا توجد جلسات في هذه الفترة."}</td></tr>`;
+      $("sessionsBody").innerHTML = `<tr><td colspan="9" class="empty-cell">${q ? L.noSearchMatches : L.noSessionsPeriod}</td></tr>`;
       return;
     }
 
     $("sessionsBody").innerHTML = visible
       .map((s) => {
         const dt = s.days.length > 1 ? `${s.days[0].slice(5)}–${s.days[s.days.length - 1].slice(5)}` : s.days[0].slice(5);
-        const titleHtml = s.title ? `<span class="sess-title" title="${escapeHtml(s.title)}">${escapeHtml(s.title)}</span>` : "";
+        const subMeta = [s.project, s.title].filter(Boolean).join(" · ");
+        const titleHtml = subMeta ? `<span class="sess-title" title="${escapeHtml(subMeta)}">${escapeHtml(subMeta)}</span>` : "";
         return `<tr>
           <td><span class="num">${escapeHtml(s.session)}</span>${titleHtml}</td>
-          <td>${escapeHtml(SRC_AR[s.source] || s.source)}</td>
+          <td>${escapeHtml(srcLabel(s.source))}</td>
           <td class="num">${escapeHtml(dt)}</td>
           <td class="num" style="font-size:11.5px">${escapeHtml(s.models.join(", "))}</td>
           <td class="num">${fmtInt(s.calls)}</td>
@@ -654,28 +806,157 @@
     if (!state.data) return;
     renderStatus();
     renderLedger();
+    renderBurnStrip();
     renderDailyChart();
     renderHourlyChart();
     renderSources();
     renderHeatmap();
+    renderProjects();
     renderModels();
     renderSessions();
   }
 
+  function buildPrintableHtml() {
+    const d = state.data;
+    const L = t();
+    const pKey = PERIOD_TO_KEY[state.period];
+    const p = d.periods[pKey];
+    const k = state.mode === "total" ? "total_all" : "fresh_io";
+    const dir = state.lang === "ar" ? "rtl" : "ltr";
+    const models = (d.models[pKey] || []).slice(0, 12);
+    const projects = (d.projects?.[pKey] || []).slice(0, 10);
+    const denom = Math.max(1, p[k]);
+    const b5 = d.burn_rate?.last_5h || { total_all: 0, fresh_io: 0, calls: 0 };
+    const b24 = d.burn_rate?.last_24h || { total_all: 0, fresh_io: 0, calls: 0 };
+    const daily = d.daily || [];
+    const maxDay = Math.max(1, ...daily.map((x) => x[k] || 0));
+    const barW = daily.length ? Math.max(6, Math.floor(660 / daily.length) - 3) : 20;
+    const bars = daily.map((row, i) => {
+      const val = row[k] || 0;
+      const h = Math.round((val / maxDay) * 90);
+      const x = 10 + i * (barW + 3);
+      return `<rect x="${x}" y="${100 - h}" width="${barW}" height="${Math.max(1, h)}" rx="2" fill="#1d4ed8"/>`;
+    }).join("");
+    const svgW = Math.max(240, 20 + daily.length * (barW + 3));
+
+    const modelRows = models.map((m) => `<tr>
+      <td style="font-family:monospace;direction:ltr">${escapeHtml(m.model)}</td>
+      <td>${escapeHtml(providerLabel(m.provider))}</td>
+      <td class="num">${fmtInt(m.calls)}</td>
+      <td class="num">${fmtTok(m[k])}</td>
+      <td class="num">${((m[k] / denom) * 100).toFixed(1)}%</td>
+      <td class="num">${m.cache_hit_pct.toFixed(1)}%</td>
+      <td class="num">${escapeHtml(estimate(m))}</td>
+    </tr>`).join("");
+
+    const projectRows = projects.map((pr) => `<tr>
+      <td class="num">${escapeHtml(pr.project || L.projectUnassigned)}</td>
+      <td>${escapeHtml((pr.providers || []).map(providerLabel).join(", "))}</td>
+      <td class="num">${fmtInt(pr.calls)}</td>
+      <td class="num">${fmtTok(pr[k])}</td>
+      <td class="num">${((pr[k] / denom) * 100).toFixed(1)}%</td>
+      <td class="num">${escapeHtml(estimate(pr))}</td>
+    </tr>`).join("");
+
+    return `<!DOCTYPE html>
+<html lang="${state.lang}" dir="${dir}">
+<head>
+<meta charset="utf-8">
+<title>${escapeHtml(L.pageTitle)} — ${escapeHtml(periodTitle())}</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; font-family: "Segoe UI", Tahoma, sans-serif; color: #0e1726; background: #fff; font-size: 12px; line-height: 1.45; }
+  .wrap { max-width: 900px; margin: 0 auto; }
+  .hdr { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0e1726; padding-bottom: 12px; margin-bottom: 16px; gap: 16px; }
+  h1 { margin: 0; font-size: 22px; }
+  .sub { color: #516076; font-size: 11.5px; margin-top: 2px; }
+  .print-btn { padding: 6px 12px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; cursor: pointer; font-weight: 600; }
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px; }
+  .kpi { border: 1px solid #dce2ea; border-radius: 6px; padding: 10px 12px; }
+  .lbl { color: #516076; font-size: 11px; }
+  .val { font-size: 20px; font-weight: 700; margin-top: 2px; }
+  .num { font-family: Consolas, monospace; font-variant-numeric: tabular-nums; direction: ltr; unicode-bidi: isolate; }
+  .sec { margin-top: 16px; }
+  h2 { font-size: 13.5px; margin: 0 0 8px; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; }
+  table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  th, td { text-align: start; padding: 5px 8px; border-bottom: 1px solid #e2e8f0; }
+  th { color: #516076; font-weight: 600; }
+  .burn { display: flex; gap: 20px; margin-bottom: 12px; font-size: 11.5px; color: #334155; }
+  .foot { margin-top: 18px; padding-top: 8px; border-top: 1px solid #dce2ea; font-size: 10.5px; color: #64748b; }
+  @media print { .print-btn { display: none; } body { padding: 8px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hdr">
+    <div>
+      <h1>AiUsesReport</h1>
+      <div class="sub">${escapeHtml(L.htmlSubtitle)}</div>
+      <div class="sub">${escapeHtml(periodTitle())} · ${escapeHtml(providerLabel(d.provider_filter))} · ${escapeHtml(metricName())}</div>
+    </div>
+    <div style="text-align:end">
+      <div class="sub">${escapeHtml(L.htmlGenerated)}: <span class="num">${escapeHtml(d.generated_at)}</span> (${escapeHtml(d.tz_label)})</div>
+      <button type="button" class="print-btn" onclick="window.print()">${escapeHtml(L.printBtn)}</button>
+    </div>
+  </div>
+  <div class="kpis">
+    <div class="kpi"><div class="lbl">${escapeHtml(metricName())}</div><div class="val num">${fmtTok(p[k])}</div><div class="sub">${fmtInt(p.calls)} ${escapeHtml(L.colCalls)} · ${fmtInt(p.sessions)} ${escapeHtml(L.colSession)}</div></div>
+    <div class="kpi"><div class="lbl">${escapeHtml(L.cacheEff)}</div><div class="val num">${p.cache_hit_pct.toFixed(1)}%</div><div class="sub">${escapeHtml(L.savingsSub(estimate(p, "savings_usd")))}</div></div>
+    <div class="kpi"><div class="lbl">${escapeHtml(L.refCost)}</div><div class="val num">${escapeHtml(estimate(p))}</div><div class="sub">${escapeHtml(L.pricedSub(fmtInt(p.calls - p.unpriced_calls), fmtInt(p.calls)))}</div></div>
+    <div class="kpi"><div class="lbl">${escapeHtml(L.burn5hTitle)} / 24h</div><div class="val num">${fmtTok(b5[k])} / ${fmtTok(b24[k])}</div><div class="sub">${fmtInt(b5.calls)} / ${fmtInt(b24.calls)} ${escapeHtml(L.colCalls)}</div></div>
+  </div>
+  <div class="sec">
+    <h2>${escapeHtml(L.dailyTitleBase)} (${escapeHtml(d.window_start)} – ${escapeHtml(d.today)})</h2>
+    <svg viewBox="0 0 ${svgW} 106" style="width:100%;max-height:110px;border:1px solid #e2e8f0;border-radius:6px;background:#f8fafc">${bars}</svg>
+  </div>
+  <div class="sec">
+    <h2>${escapeHtml(L.modelsTitle)}</h2>
+    <table><thead><tr><th>${escapeHtml(L.colModel)}</th><th>${escapeHtml(L.providerAria)}</th><th>${escapeHtml(L.colCalls)}</th><th>${escapeHtml(L.projectColTokens)}</th><th>${escapeHtml(L.colShare)}</th><th>${escapeHtml(L.colCachePct)}</th><th>${escapeHtml(L.colCost)}</th></tr></thead><tbody>${modelRows || `<tr><td colspan="7">${escapeHtml(L.noCallsPeriod)}</td></tr>`}</tbody></table>
+  </div>
+  <div class="sec">
+    <h2>${escapeHtml(L.projectsTitle)}</h2>
+    <table><thead><tr><th>${escapeHtml(L.projectColName)}</th><th>${escapeHtml(L.projectColAgents)}</th><th>${escapeHtml(L.projectColCalls)}</th><th>${escapeHtml(L.projectColTokens)}</th><th>${escapeHtml(L.projectColShare)}</th><th>${escapeHtml(L.projectColCost)}</th></tr></thead><tbody>${projectRows || `<tr><td colspan="6">${escapeHtml(L.projectsEmpty)}</td></tr>`}</tbody></table>
+  </div>
+  <div class="foot">* ${escapeHtml(pricingNote(d))}. ${escapeHtml(L.footerDisclaimer)}</div>
+</div>
+</body>
+</html>`;
+  }
+
+  async function exportHtmlReport() {
+    if (!state.data || state.view !== "usage" || state.loading) return;
+    const html = buildPrintableHtml();
+    const fname = `ai-usage-report-${state.data.provider_filter}-${state.period}-${state.lang}.html`;
+    if (typeof window.__AIUSES_EXPORT_HTML__ === "function") {
+      await window.__AIUSES_EXPORT_HTML__(html, fname);
+      return;
+    }
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fname;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   async function copySummary() {
     const d = state.data;
+    const L = t();
     if (!d || state.view !== "usage" || state.loading) return;
     const p = d.periods[PERIOD_TO_KEY[state.period]];
     const tokens = state.mode === "total" ? p.total_all : p.fresh_io;
     const days = state.period === "today" || state.period === "yesterday" ? 1 : d.window_days;
     const text = [
       `AiUsesReport (${d.generated_at} ${d.tz_label})`,
-      `${periodTitle()} | ${PROVIDERS[d.provider_filter]} | ${metricName()}`,
-      `${fmtInt(tokens)} توكن | ${fmtInt(p.calls)} طلب | ${fmtInt(p.sessions)} جلسة | كاش ${p.cache_hit_pct.toFixed(1)}%`,
-      days > 1 ? `المتوسط اليومي ${fmtInt(tokens / days)} توكن` : `المتوسط لكل ساعة نشطة ${fmtInt(tokens / Math.max(1, p.active_hours))} توكن`,
-      `التكلفة ${estimate(p)} | التوفير ${estimate(p, "savings_usd")} | ${pricingNote(d)}`,
-      ...(p.unpriced_calls ? [`${fmtInt(p.unpriced_calls)} طلب غير مسعّر`] : []),
-      ...(d.warnings?.length ? ["توجد تحذيرات قراءة، وقد تكون النتائج ناقصة."] : []),
+      `${periodTitle()} | ${providerLabel(d.provider_filter)} | ${metricName()}`,
+      L.copyCalls(fmtInt(tokens), fmtInt(p.calls), fmtInt(p.sessions), p.cache_hit_pct.toFixed(1)),
+      days > 1 ? L.copyAvgMulti(fmtInt(tokens / days)) : L.copyAvgSingle(fmtInt(tokens / Math.max(1, p.active_hours))),
+      L.copyCost(estimate(p), estimate(p, "savings_usd"), pricingNote(d)),
+      ...(p.unpriced_calls ? [L.copyUnpriced(fmtInt(p.unpriced_calls))] : []),
+      ...(d.warnings?.length ? [L.copyWarn] : []),
     ].join("\n");
     try {
       if (typeof window.__AIUSES_COPY__ === "function") {
@@ -684,14 +965,14 @@
         await navigator.clipboard.writeText(text);
       }
       const btn = $("copyBtn");
-      btn.textContent = "تم النسخ";
-      setTimeout(() => (btn.textContent = "نسخ ملخص"), 1500);
+      btn.textContent = L.copiedBtn;
+      setTimeout(() => (btn.textContent = t().copyBtn), 1500);
     } catch {
       if (typeof window.__AIUSES_COPY__ === "function") {
-        $("copyBtn").textContent = "تعذّر النسخ";
-        setTimeout(() => ($("copyBtn").textContent = "نسخ ملخص"), 1500);
+        $("copyBtn").textContent = L.copyFailBtn;
+        setTimeout(() => ($("copyBtn").textContent = t().copyBtn), 1500);
       } else {
-        window.prompt("انسخ الملخص:", text);
+        window.prompt(L.copyPrompt, text);
       }
     }
   }
@@ -710,10 +991,11 @@
   }
 
   function updateToolOptions(tools) {
+    const L = t();
     const sel = $("invToolFilter");
     sel.innerHTML =
-      `<option value="all">كل المصادر</option>` +
-      tools.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join("");
+      `<option value="all">${escapeHtml(L.invToolAll || "All sources")}</option>` +
+      tools.map((tool) => `<option value="${escapeHtml(tool)}">${escapeHtml(tool)}</option>`).join("");
     sel.value = tools.includes(state.invTool) ? state.invTool : "all";
     state.invTool = sel.value;
   }
@@ -728,19 +1010,25 @@
     return "st-dim";
   }
 
+  function invStatusLabel(it) {
+    const L = t();
+    return (L.invStatus && L.invStatus[it.status]) || it.status_label || it.status;
+  }
+
   function renderInventory() {
     const d = state.invData;
+    const L = t();
     if (!d || state.view !== "models") return;
-    $("statusLine").innerHTML = `جرد الجهاز <span class="num">${escapeHtml(d.generated_at)}</span> (<span class="num">${escapeHtml(d.tz_label)}</span>) — <span class="num">${d.scan_ms}ms</span>`;
+    $("statusLine").innerHTML = L.invScan(escapeHtml(d.generated_at), escapeHtml(d.tz_label), d.scan_ms);
     renderWarnings(d);
 
     const s = d.summary;
     $("invUnique").textContent = fmtInt(s.unique_models);
-    $("invMeta").innerHTML = `<span class="num">${fmtInt(s.total_entries)}</span> سجل عبر <span class="num">${fmtInt(d.available_tools.length)}</span> مصادر`;
+    $("invMeta").innerHTML = L.invMeta(fmtInt(s.total_entries), fmtInt(d.available_tools.length));
     $("invLocalCount").textContent = fmtInt(s.local_on_disk);
-    $("invLocalSub").textContent = `${s.local_disk_label} • ${fmtInt(s.manifest_only_count)} تعريف بلا أوزان`;
+    $("invLocalSub").innerHTML = L.invLocalSub(escapeHtml(s.local_disk_label), fmtInt(s.manifest_only_count));
     $("invUsedCount").textContent = fmtInt(s.used_count);
-    $("invUsedSub").textContent = `${fmtInt(s.failed_count)} نموذج بمحاولات فاشلة فقط`;
+    $("invUsedSub").textContent = L.invUsedSub(fmtInt(s.failed_count));
     $("invCatalogCount").textContent = fmtInt(s.catalog_count);
     $("invToolsCount").textContent = fmtInt(s.tools_count);
 
@@ -753,14 +1041,14 @@
       if (state.invCat === "catalog" && it.category !== "catalog") return false;
       if (state.invTool !== "all" && it.tool !== state.invTool) return false;
       if (q) {
-        const hay = `${it.id} ${it.name} ${it.tool} ${it.status_label} ${it.note} ${it.path}`.toLowerCase();
+        const hay = `${it.id} ${it.name} ${it.tool} ${invStatusLabel(it)} ${it.note} ${it.path}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
 
     if (!rows.length) {
-      $("invBody").innerHTML = `<tr><td colspan="7" class="empty-cell">لا توجد نماذج مطابقة للتصفية الحالية.</td></tr>`;
+      $("invBody").innerHTML = `<tr><td colspan="7" class="empty-cell">${L.noInvMatches}</td></tr>`;
     } else {
       $("invBody").innerHTML = rows
         .map((it) => {
@@ -771,7 +1059,7 @@
             metricHtml =
               it.tokens > 0
                 ? `<span class="num">${fmtTok(it.tokens)}</span> <span style="color:var(--ink-2);font-size:11px">(<span class="num">${fmtInt(it.calls)}</span>)</span>`
-                : `<span class="num">${fmtInt(it.calls)}</span> محاولة`;
+                : `<span class="num">${fmtInt(it.calls)}</span> ${escapeHtml(L.attempt)}`;
           }
           const nameExtra =
             it.name && it.name.toLowerCase() !== it.id.toLowerCase()
@@ -781,10 +1069,10 @@
           const noteTxt = escapeHtml(it.note || it.path || "—");
           return `<tr>
             <td><span class="model-id model-id-clip" title="${escapeHtml(it.id)}">${escapeHtml(it.id)}</span>${nameExtra}</td>
-            <td><span class="st-badge ${statusBadgeClass(it.status)}">${escapeHtml(it.status_label)}</span></td>
+            <td><span class="st-badge ${statusBadgeClass(it.status)}">${escapeHtml(invStatusLabel(it))}</span></td>
             <td><bdi>${escapeHtml(it.tool)}</bdi></td>
             <td>${metricHtml}</td>
-            <td class="num" style="font-size:11.5px">${escapeHtml(it.price_label && it.price_label !== "—" ? it.price_label : "غير مسعّر")}</td>
+            <td class="num" style="font-size:11.5px">${escapeHtml(it.price_label && it.price_label !== "—" ? it.price_label : L.unpriced)}</td>
             <td class="num">${escapeHtml(it.last_seen || "—")}</td>
             <td class="note-cell" title="${noteTitle}">${noteTxt}</td>
           </tr>`;
@@ -794,9 +1082,9 @@
 
     $("installedToolsGrid").innerHTML = (d.installed_tools || [])
       .map(
-        (t) => `<div class="tool-chip" title="${escapeHtml(t.path)}">
-          <div class="tool-chip-name"><bdi>${escapeHtml(t.name)}</bdi></div>
-          <div class="tool-chip-meta">آخر تعديل <span class="num">${escapeHtml(t.updated || "—")}</span></div>
+        (tool) => `<div class="tool-chip" title="${escapeHtml(tool.path)}">
+          <div class="tool-chip-name"><bdi>${escapeHtml(tool.name)}</bdi></div>
+          <div class="tool-chip-meta">${escapeHtml(L.toolLastMod)} <span class="num">${escapeHtml(tool.updated || "—")}</span></div>
         </div>`
       )
       .join("");
@@ -863,8 +1151,10 @@
 
     $("refreshBtn").addEventListener("click", () => loadView(true));
     $("retryBtn").addEventListener("click", () => loadView(true));
+    if ($("langBtn")) $("langBtn").addEventListener("click", () => setLang(state.lang === "ar" ? "en" : "ar"));
     $("themeBtn").addEventListener("click", toggleTheme);
     $("copyBtn").addEventListener("click", copySummary);
+    if ($("htmlReportBtn")) $("htmlReportBtn").addEventListener("click", exportHtmlReport);
 
     $("autoRefresh").addEventListener("change", (e) => {
       if (state.autoTimer) clearInterval(state.autoTimer);
@@ -901,9 +1191,11 @@
     });
   }
 
+  initLang();
   initTheme();
   setupEvents();
   window.__AIUSES_SET_VIEW__ = setView;
+  window.__AIUSES_SET_LANG__ = setLang;
   window.__AIUSES_RENDER_ALL__ = renderAll;
   setView(window.__INITIAL_VIEW__ === "models" ? "models" : "usage");
 })();

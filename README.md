@@ -1,8 +1,9 @@
 # AiUsesReport
 
-تطبيق ويب محلي (بدون أي مكتبات خارجية) لعرض معدل استهلاك التوكنز والتكلفة المرجعية عبر:
+تطبيق ويب محلي (بدون أي مكتبات خارجية) بواجهة **ثنائية اللغة (العربية RTL / الإنجليزية LTR)** لعرض معدل استهلاك التوكنز والتكلفة المرجعية عبر:
 - **Antigravity** (تطبيق سطح المكتب، IDE، CLI، ACP، و T3 Code)
 - **Codex** (ملفات `.jsonl` و `.jsonl.zst` في `~/.codex/sessions`)
+- **Claude Code** (ملفات `.jsonl` في `~/.claude/projects` مع دعم `CLAUDE_CONFIG_DIR`)
 
 ## التشغيل السريع
 للموقع استخدم Python 3.10 أو أحدث، ويفضّل 3.14 أو أحدث لقراءة الملفات المضغوطة عبر `compression.zstd`. انقر نقرتين على `start.cmd` أو شغّل من الطرفية:
@@ -29,19 +30,28 @@ python server.py --tz-offset 3        # تحديد فرق التوقيت عن UT
 - `server.py` — خادم HTTP محلي (Python stdlib فقط)
 - `backend/scanner.py` — قارئ سجلات SQLite وJSONL/ZST مع إزالة التكرار والتسعير المرجعي
 - `backend/inventory.py` — مكتشف نماذج الجهاز المحلية والكتالوجات والأدوات المثبّتة
-- `static/` — واجهة عربية RTL متجاوبة (وضع فاتح/داكن، رسوم SVG تفاعلية، بحث وفرز، تصدير CSV)
+- `static/` — واجهة ثنائية اللغة (العربية RTL / الإنجليزية LTR، وضع فاتح/داكن، رسوم SVG تفاعلية، معدل 5/24 ساعة، توزيع المشاريع، تصدير CSV وHTML للطباعة)
 - `start.cmd` — مشغّل Windows بنقرة واحدة
 
 ## الإضافة لـ VS Code و Antigravity IDE
-حمّل ملف `ai-uses-report-1.2.2.vsix` من صفحة [Releases](https://github.com/mdalhagg/ai_uses_report/releases) (أو ابنِه محلياً عبر `python -X utf8 extension\build_vsix.py`) ثم ثبّته. تعمل الإضافة في المحررات الحديثة دون تثبيت Python. راجع [متطلبات الإضافة](extension/README.md) و[دليل النشر على المتجرين](extension/PUBLISHING.md):
+حمّل ملف `ai-uses-report-1.3.0.vsix` من صفحة [Releases](https://github.com/mdalhagg/ai_uses_report/releases) (أو ابنِه محلياً عبر `python -X utf8 extension\build_vsix.py`) ثم ثبّته. تعمل الإضافة في المحررات الحديثة دون تثبيت Python. راجع [متطلبات الإضافة](extension/README.md) و[دليل النشر على المتجرين](extension/PUBLISHING.md):
 
 ```powershell
 # VS Code
-code --install-extension "ai-uses-report-1.2.2.vsix"
+code --install-extension "ai-uses-report-1.3.0.vsix"
 
 # Antigravity IDE
-antigravity-ide --install-extension "ai-uses-report-1.2.2.vsix"
+antigravity-ide --install-extension "ai-uses-report-1.3.0.vsix"
 ```
+
+## الجديد في 1.3.0
+
+- دعم **العربية (RTL) والإنجليزية (LTR)** مع زر تبديل فوري `EN / ع` وإعداد `aiUsesReport.language` (`auto | ar | en`).
+- إضافة دعم **Claude Code** (`~/.claude/projects/**/*.jsonl` و`CLAUDE_CONFIG_DIR`) مع دمج لقطات البث المكررة وإظهاره في جميع الرسوم والفلاتر وملف CSV.
+- إضافة شريط **معدل الاستهلاك المتدحرج (5 ساعات / 24 ساعة)** ومقارنة وتيرة آخر 7 أيام بالأسبوع السابق.
+- إضافة لوحة **استهلاك المشاريع** (مستخلصة من `cwd` في Codex وClaude Code ومن مشاريع T3 Code).
+- إضافة **تصدير تقرير HTML/PDF قابل للطباعة** بصفحة واحدة يحترم اللغة والفترة والمزوّد وطريقة الحساب.
+- ترقية الشريط الجانبي بأقسام قابلة للطي (`<details open>`)، أشرطة توزيع الوكلاء، معدل 5 ساعات، وأهم المشاريع، وإضافة خيار `rate5h` لشريط الحالة.
 
 ## دقة التقرير في 1.2.0
 

@@ -83,10 +83,26 @@ function fmtTok(n) {
   return String(Math.round(v));
 }
 
-function fmtCost(period) {
-  if (period.calls > 0 && (period.cost_usd == null || period.unpriced_calls >= period.calls)) return "غير متاحة";
+function resolveLanguage() {
+  const cfg = getConfig().get("language") || "auto";
+  if (cfg === "ar" || cfg === "en") return cfg;
+  const envLang = String(vscode.env?.language || "").toLowerCase();
+  if (envLang.startsWith("en")) return "en";
+  return "ar";
+}
+
+function fmtCost(period, lang = "ar") {
+  const isEn = lang === "en";
+  if (period.calls > 0 && (period.cost_usd == null || period.unpriced_calls >= period.calls)) {
+    return isEn ? "Unavailable" : "غير متاحة";
+  }
   const amount = `≈$${Number(period.cost_usd || 0).toFixed(2)}`;
-  return period.unpriced_calls > 0 ? `${amount} (جزئية)` : amount;
+  return period.unpriced_calls > 0 ? `${amount} (${isEn ? "partial" : "جزئية"})` : amount;
+}
+
+function miniBar(ratio, width = 8) {
+  const filled = Math.max(0, Math.min(width, Math.round(ratio * width)));
+  return "▓".repeat(filled) + "░".repeat(width - filled);
 }
 
 function makeNonce() {
@@ -201,9 +217,13 @@ async function runBridgeJson(context, subArgs) {
 
 function updateStatusBar(summary, errorMsg) {
   if (!statusBarItem) return;
+  const lang = resolveLanguage();
+  const isEn = lang === "en";
   if (errorMsg) {
     statusBarItem.text = "$(warning) AI Tokens";
-    statusBarItem.tooltip = `AiUsesReport: ${errorMsg}\nانقر لإعادة المحاولة أو فتح اللوحة.`;
+    statusBarItem.tooltip = isEn
+      ? `AiUsesReport: ${errorMsg}\nClick to retry or open the dashboard.`
+      : `AiUsesReport: ${errorMsg}\nانقر لإعادة المحاولة أو فتح اللوحة.`;
     statusBarItem.show();
     return;
   }
@@ -217,28 +237,44 @@ function updateStatusBar(summary, errorMsg) {
   const t = summary.periods.today;
   const y = summary.periods.yesterday;
   const w = summary.periods.week;
+  const b5 = summary.burn_rate?.last_5h;
   const warnings = summary.warnings || [];
 
   let text = "";
-  if (metric === "fresh") text = `${fmtTok(t.fresh_io)} جديد`;
-  else if (metric === "cost") text = `تكلفة اليوم ${fmtCost(t)}`;
-  else if (metric === "calls") text = `${t.calls} طلب`;
-  else text = `${fmtTok(t.total_all)} اليوم`;
+  if (metric === "fresh") text = isEn ? `${fmtTok(t.fresh_io)} fresh` : `${fmtTok(t.fresh_io)} جديد`;
+  else if (metric === "cost") text = isEn ? `Today ${fmtCost(t, lang)}` : `تكلفة اليوم ${fmtCost(t, lang)}`;
+  else if (metric === "calls") text = isEn ? `${t.calls} calls` : `${t.calls} طلب`;
+  else if (metric === "rate5h") text = `5h ${fmtTok(b5?.total_all || 0)}`;
+  else text = isEn ? `${fmtTok(t.total_all)} today` : `${fmtTok(t.total_all)} اليوم`;
 
   statusBarItem.text = `${warnings.length ? "$(warning)" : "$(pulse)"} ${text}`;
-  const tip = new vscode.MarkdownString(
-    [
-      `**AiUsesReport** (${summary.generated_at})`,
-      "",
-      `- **اليوم:** \`${fmtTok(t.total_all)}\` إجمالي · \`${fmtTok(t.fresh_io)}\` جديد+إخراج · ${t.calls} طلب · التكلفة ${fmtCost(t)}`,
-      `- **أمس:** \`${fmtTok(y.total_all)}\` إجمالي · ${y.calls} طلب · التكلفة ${fmtCost(y)}`,
-      `- **آخر 7 أيام:** \`${fmtTok(w.total_all)}\` إجمالي · كاش \`${w.cache_hit_pct.toFixed(1)}%\` · التكلفة ${fmtCost(w)}`,
-      "",
-      "_انقر لفتح لوحة التقارير الكاملة._",
-    ].join("\n")
-  );
+  const lines = isEn
+    ? [
+        `**AiUsesReport** (${summary.generated_at})`,
+        "",
+        `- **Today:** \`${fmtTok(t.total_all)}\` total · \`${fmtTok(t.fresh_io)}\` fresh+out · ${t.calls} calls · ${fmtCost(t, lang)}`,
+        `- **Yesterday:** \`${fmtTok(y.total_all)}\` total · ${y.calls} calls · ${fmtCost(y, lang)}`,
+        `- **Last 7d:** \`${fmtTok(w.total_all)}\` total · cache \`${w.cache_hit_pct.toFixed(1)}%\` · ${fmtCost(w, lang)}`,
+      ]
+    : [
+        `**AiUsesReport** (${summary.generated_at})`,
+        "",
+        `- **اليوم:** \`${fmtTok(t.total_all)}\` إجمالي · \`${fmtTok(t.fresh_io)}\` جديد+إخراج · ${t.calls} طلب · التكلفة ${fmtCost(t, lang)}`,
+        `- **أمس:** \`${fmtTok(y.total_all)}\` إجمالي · ${y.calls} طلب · التكلفة ${fmtCost(y, lang)}`,
+        `- **آخر 7 أيام:** \`${fmtTok(w.total_all)}\` إجمالي · كاش \`${w.cache_hit_pct.toFixed(1)}%\` · التكلفة ${fmtCost(w, lang)}`,
+      ];
+  if (b5) {
+    const ratio = w.total_all > 0 ? b5.total_all / Math.max(1, w.total_all / 7) : 0;
+    lines.push(
+      isEn
+        ? `- **Last 5h:** \`${miniBar(Math.min(1, ratio))}\` \`${fmtTok(b5.total_all)}\` (${fmtTok(b5.rate_per_hour_total || 0)}/hr)`
+        : `- **آخر 5 ساعات:** \`${miniBar(Math.min(1, ratio))}\` \`${fmtTok(b5.total_all)}\` (${fmtTok(b5.rate_per_hour_total || 0)}/س)`
+    );
+  }
+  lines.push("", isEn ? "_Click to open the full dashboard._" : "_انقر لفتح لوحة التقارير الكاملة._");
+  const tip = new vscode.MarkdownString(lines.join("\n"));
   if (warnings.length) {
-    tip.appendText(`\n\nتنبيهات الفحص (${warnings.length})\n${warnings.slice(0, 3).join("\n")}`);
+    tip.appendText(`\n\n${isEn ? "Scan warnings" : "تنبيهات الفحص"} (${warnings.length})\n${warnings.slice(0, 3).join("\n")}`);
   }
   statusBarItem.tooltip = tip;
   statusBarItem.show();
@@ -254,7 +290,7 @@ function getConfiguredTzOffset() {
 async function fetchStatsData(context, days, provider) {
   const tzOffset = getConfiguredTzOffset();
   const safeDays = Math.max(1, Math.min(365, Number(days || 7)));
-  const safeProvider = ["all", "antigravity", "codex"].includes(provider) ? provider : "all";
+  const safeProvider = ["all", "antigravity", "codex", "claude"].includes(provider) ? provider : "all";
   if (hasNativeSqlite()) {
     return runScan("stats", { days: safeDays, provider: safeProvider, tzOffset });
   }
@@ -280,7 +316,7 @@ async function fetchModelsData(context) {
 async function fetchCsvBuffer(context, days, provider, period) {
   const tzOffset = getConfiguredTzOffset();
   const safeDays = Math.max(1, Math.min(365, Number(days || 30)));
-  const safeProvider = ["all", "antigravity", "codex"].includes(provider) ? provider : "all";
+  const safeProvider = ["all", "antigravity", "codex", "claude"].includes(provider) ? provider : "all";
   if (hasNativeSqlite()) {
     return runScan("csv", { days: safeDays, provider: safeProvider, tzOffset, period });
   }
@@ -291,19 +327,20 @@ async function fetchCsvBuffer(context, days, provider, period) {
 
 async function refreshSummary(context, silent = false) {
   const version = ++summaryVersion;
+  const lang = resolveLanguage();
   try {
     const summary = await fetchSummaryData(context);
     if (version !== summaryVersion) return;
     lastSummary = summary;
     updateStatusBar(summary, null);
-    if (sidebarProvider) sidebarProvider.postSummary(summary, null);
+    if (sidebarProvider) sidebarProvider.postSummary(summary, null, lang);
     return summary;
   } catch (err) {
     if (version !== summaryVersion) return;
     lastSummary = null;
     const msg = err instanceof Error ? err.message : String(err);
     updateStatusBar(null, msg);
-    if (sidebarProvider) sidebarProvider.postSummary(null, msg);
+    if (sidebarProvider) sidebarProvider.postSummary(null, msg, lang);
     if (!silent) {
       vscode.window.showErrorMessage(`AiUsesReport: ${msg}`);
     }
@@ -312,8 +349,9 @@ async function refreshSummary(context, silent = false) {
 }
 
 async function handleExportCsv(context, days, provider, period) {
+  const lang = resolveLanguage();
   const safeDays = Number(days || getConfig().get("defaultDays") || 30);
-  const safeProvider = ["all", "antigravity", "codex"].includes(provider) ? provider : "all";
+  const safeProvider = ["all", "antigravity", "codex", "claude"].includes(provider) ? provider : "all";
   const selectedPeriod = periods.has(period) ? period : undefined;
   const defaultName = `ai-usage-${safeProvider}-${selectedPeriod || safeDays + "d"}.csv`;
   const wsFolder = vscode.workspace.workspaceFolders?.[0]?.uri;
@@ -324,17 +362,35 @@ async function handleExportCsv(context, days, provider, period) {
   const target = await vscode.window.showSaveDialog({
     defaultUri,
     filters: { CSV: ["csv"] },
-    saveLabel: "حفظ التقرير",
+    saveLabel: lang === "en" ? "Save CSV" : "حفظ التقرير",
   });
   if (!target || !active) return;
 
   try {
     const buf = await fetchCsvBuffer(context, safeDays, safeProvider, selectedPeriod);
     await vscode.workspace.fs.writeFile(target, new Uint8Array(buf));
-    vscode.window.showInformationMessage(`تم حفظ التقرير: ${target.fsPath}`);
+    vscode.window.showInformationMessage(lang === "en" ? `Saved report: ${target.fsPath}` : `تم حفظ التقرير: ${target.fsPath}`);
   } catch (err) {
-    vscode.window.showErrorMessage(`تعذّر تصدير CSV: ${err.message}`);
+    vscode.window.showErrorMessage(lang === "en" ? `CSV export failed: ${err.message}` : `تعذّر تصدير CSV: ${err.message}`);
   }
+}
+
+async function handleExportHtml(html, filename) {
+  const lang = resolveLanguage();
+  const safeName = path.basename(String(filename || "ai-usage-report.html")).replace(/[^A-Za-z0-9._-]/g, "-");
+  const wsFolder = vscode.workspace.workspaceFolders?.[0]?.uri;
+  const defaultUri = wsFolder
+    ? vscode.Uri.joinPath(wsFolder, safeName)
+    : vscode.Uri.file(path.join(require("os").homedir(), "Downloads", safeName));
+  const target = await vscode.window.showSaveDialog({
+    defaultUri,
+    filters: { HTML: ["html"] },
+    saveLabel: lang === "en" ? "Save HTML Report" : "حفظ تقرير HTML",
+  });
+  if (!target || !active) return false;
+  await vscode.workspace.fs.writeFile(target, Buffer.from(String(html || ""), "utf8"));
+  vscode.window.showInformationMessage(lang === "en" ? `Saved HTML report: ${target.fsPath}` : `تم حفظ تقرير HTML: ${target.fsPath}`);
+  return true;
 }
 
 function getThemeKindString() {
@@ -349,10 +405,12 @@ function buildDashboardHtml(webview, context, initialView) {
   const mediaDir = path.join(context.extensionPath, "media");
   const rawHtml = fs.readFileSync(path.join(staticDir, "index.html"), "utf8");
   const stylesUri = webview.asWebviewUri(vscode.Uri.file(path.join(staticDir, "styles.css")));
+  const i18nUri = webview.asWebviewUri(vscode.Uri.file(path.join(staticDir, "i18n.js")));
   const bridgeUri = webview.asWebviewUri(vscode.Uri.file(path.join(mediaDir, "vscode-bridge.js")));
   const appUri = webview.asWebviewUri(vscode.Uri.file(path.join(staticDir, "app.js")));
   const nonce = makeNonce();
   const theme = getThemeKindString();
+  const lang = resolveLanguage();
   const initViewSafe = initialView === "models" ? "models" : "usage";
 
   const csp = [
@@ -365,7 +423,9 @@ function buildDashboardHtml(webview, context, initialView) {
 
   const bootScript = `<script nonce="${nonce}">window.__VSCODE_THEME__=${JSON.stringify(
     theme
-  )};window.__INITIAL_VIEW__=${JSON.stringify(initViewSafe)};</script>`;
+  )};window.__INITIAL_VIEW__=${JSON.stringify(initViewSafe)};window.__INITIAL_LANG__=${JSON.stringify(
+    lang
+  )};</script>`;
 
   return rawHtml
     .replace(
@@ -374,8 +434,8 @@ function buildDashboardHtml(webview, context, initialView) {
     )
     .replace('<link rel="stylesheet" href="/styles.css">', `<link rel="stylesheet" href="${stylesUri}">`)
     .replace(
-      '<script src="/app.js"></script>',
-      `${bootScript}\n  <script nonce="${nonce}" src="${bridgeUri}"></script>\n  <script nonce="${nonce}" src="${appUri}"></script>`
+      '<script src="/i18n.js"></script>\n  <script src="/app.js"></script>',
+      `${bootScript}\n  <script nonce="${nonce}" src="${i18nUri}"></script>\n  <script nonce="${nonce}" src="${bridgeUri}"></script>\n  <script nonce="${nonce}" src="${appUri}"></script>`
     );
 }
 
@@ -389,9 +449,10 @@ function openDashboard(context, initialView = "usage") {
   const staticDir = resolveStaticDir(context);
   const mediaDir = path.join(context.extensionPath, "media");
 
+  const lang = resolveLanguage();
   dashboardPanel = vscode.window.createWebviewPanel(
     "aiUsesReport.dashboard",
-    "AiUsesReport — تقرير استهلاك التوكنز",
+    lang === "en" ? "AiUsesReport — AI Token Usage" : "AiUsesReport — تقرير استهلاك التوكنز",
     vscode.ViewColumn.One,
     {
       enableScripts: true,
@@ -418,7 +479,7 @@ function openDashboard(context, initialView = "usage") {
     if (msg.type === "fetchStats") {
       try {
         const days = Math.max(1, Math.min(365, Number(msg.days || 7)));
-        const provider = ["all", "antigravity", "codex"].includes(msg.provider) ? msg.provider : "all";
+        const provider = ["all", "antigravity", "codex", "claude"].includes(msg.provider) ? msg.provider : "all";
         const version = provider === "all" ? ++summaryVersion : null;
         const data = await fetchStatsData(context, days, provider);
         respond({ type: "apiResponse", id: msg.id, ok: true, data });
@@ -430,15 +491,19 @@ function openDashboard(context, initialView = "usage") {
             yesterday: data.yesterday,
             scan_ms: data.scan_ms,
             warnings: data.warnings || [],
+            burn_rate: data.burn_rate,
+            previous_periods: data.previous_periods,
+            providers_week: data.providers_week,
             periods: {
               today: data.periods.today,
               yesterday: data.periods.yesterday,
               week: data.periods.week,
             },
             top_models_week: (data.models.week || []).slice(0, 5),
+            top_projects_week: (data.projects?.week || []).slice(0, 5),
           };
           updateStatusBar(lastSummary, null);
-          if (sidebarProvider) sidebarProvider.postSummary(lastSummary, null);
+          if (sidebarProvider) sidebarProvider.postSummary(lastSummary, null, resolveLanguage());
         }
       } catch (err) {
         respond({
@@ -468,6 +533,16 @@ function openDashboard(context, initialView = "usage") {
 
     if (msg.type === "exportCsv") {
       await handleExportCsv(context, msg.days, msg.provider, msg.period);
+      return;
+    }
+
+    if (msg.type === "exportHtml") {
+      try {
+        const saved = await handleExportHtml(msg.html, msg.filename);
+        respond({ type: "apiResponse", id: msg.id, ok: true, data: { saved } });
+      } catch (err) {
+        respond({ type: "apiResponse", id: msg.id, ok: false, error: err.message });
+      }
       return;
     }
 
@@ -541,8 +616,27 @@ class SidebarViewProvider {
     background: var(--vscode-editorWidget-background, rgba(128,128,128,0.06));
   }
   .lbl { font-size: 11px; color: var(--vscode-descriptionForeground); }
-  .big { font-size: 20px; font-weight: 700; margin-top: 2px; display: block; text-align: right; }
+  .big { font-size: 20px; font-weight: 700; margin-top: 2px; display: block; text-align: start; }
   .row { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; margin-top: 4px; }
+  .bar { height: 5px; border-radius: 999px; background: rgba(128,128,128,0.22); overflow: hidden; margin-top: 4px; }
+  .bar > span { display: block; height: 100%; border-radius: 999px; }
+  .bar-ag { background: #4f8bff; }
+  .bar-cx { background: #2dd4bf; }
+  .bar-cl { background: #a78bfa; }
+  details.card { padding: 8px 12px; }
+  details.card > summary {
+    cursor: pointer;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--vscode-descriptionForeground);
+    list-style: none;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  details.card > summary::-webkit-details-marker { display: none; }
+  details.card > summary::after { content: "▾"; font-size: 10px; opacity: 0.7; }
+  details.card:not([open]) > summary::after { content: "▸"; }
   .models { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
   .m-row { display: flex; justify-content: space-between; gap: 6px; font-size: 11px; }
   .m-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: ltr; unicode-bidi: isolate; }
@@ -590,15 +684,15 @@ class SidebarViewProvider {
       else if (msg.type === "refresh") refreshSummary(this.context, false);
       else if (msg.type === "exportCsv") handleExportCsv(this.context, getConfig().get("defaultDays") || 30, "all");
       else if (msg.type === "ready") {
-        if (lastSummary) this.postSummary(lastSummary, null);
+        if (lastSummary) this.postSummary(lastSummary, null, resolveLanguage());
         else refreshSummary(this.context, true);
       }
     });
   }
 
-  postSummary(summary, errorMsg) {
+  postSummary(summary, errorMsg, lang) {
     if (!this.view) return;
-    this.view.webview.postMessage({ type: "summary", summary, error: errorMsg });
+    this.view.webview.postMessage({ type: "summary", summary, error: errorMsg, lang: lang || resolveLanguage() });
   }
 }
 
@@ -646,6 +740,9 @@ function activate(context) {
         cachedPython = null;
         scheduleAutoRefresh(context);
         refreshSummary(context, true);
+        if (dashboardPanel && e.affectsConfiguration("aiUsesReport.language")) {
+          dashboardPanel.webview.postMessage({ type: "langChanged", lang: resolveLanguage() });
+        }
       }
     })
   );

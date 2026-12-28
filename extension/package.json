@@ -1,8 +1,8 @@
 {
   "name": "ai-uses-report",
   "displayName": "AiUsesReport — AI Token Usage & Models",
-  "description": "Track local AI token usage (today, yesterday, 7/30/90 days), cache efficiency, estimated API costs, and discovered AI models for Antigravity, T3 Code, Codex, Ollama, and LM Studio.",
-  "version": "1.2.2",
+  "description": "Track local AI token usage, rolling 5h/24h burn rates, project breakdowns, cache efficiency, estimated API costs, printable HTML reports, and discovered AI models for Antigravity, T3 Code, Codex, Claude Code, Ollama, and LM Studio. Supports English and Arabic (RTL).",
+  "version": "1.3.0",
   "publisher": "mdalhagg",
   "author": {
     "name": "Mohammed Alhagg"
@@ -34,7 +34,8 @@
     "usage",
     "ai",
     "codex",
-    "antigravity"
+    "antigravity",
+    "claude"
   ],
   "activationEvents": [
     "onStartupFinished"
@@ -115,19 +116,36 @@
           "maximum": 3600,
           "description": "Auto-refresh interval for the status bar and sidebar summary in seconds (0 to disable)."
         },
+        "aiUsesReport.language": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "ar",
+            "en"
+          ],
+          "enumDescriptions": [
+            "Follow editor display language (Arabic / English)",
+            "Arabic (RTL)",
+            "English (LTR)"
+          ],
+          "default": "auto",
+          "description": "Display language for the dashboard, sidebar, and status bar."
+        },
         "aiUsesReport.statusBarMetric": {
           "type": "string",
           "enum": [
             "total",
             "fresh",
             "cost",
-            "calls"
+            "calls",
+            "rate5h"
           ],
           "enumDescriptions": [
             "Total tokens today (including cache reads)",
             "Fresh input and output tokens today",
             "Estimated reference cost today ($)",
-            "Request count today"
+            "Request count today",
+            "Rolling 5-hour token burn total"
           ],
           "default": "total",
           "description": "Metric displayed in the status bar."

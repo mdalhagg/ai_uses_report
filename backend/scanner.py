@@ -1,5 +1,5 @@
 """
-Local LLM token usage scanner for Antigravity, T3 Code, and Codex.
+Local LLM token usage scanner for Antigravity, T3 Code, Codex, and Claude Code.
 Zero external dependencies — Python stdlib only (3.14+ includes zstd).
 """
 
@@ -290,11 +290,32 @@ def price_record(rec, rate_cache, doc):
     return cost * factor, rec["cached"] * max(0, inp - cached) * factor
 
 
-def load_session_titles() -> dict[str, str]:
-    """Best-effort lookup of human-readable T3 thread titles by native session id."""
+def claude_projects_dir() -> Path:
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+    return (Path(cfg).expanduser() if cfg else HOME / ".claude") / "projects"
+
+
+def project_name_from_cwd(cwd: Any) -> str:
+    if not isinstance(cwd, str):
+        return ""
+    cleaned = cwd.strip().rstrip("/\\")
+    if not cleaned:
+        return ""
+    parts = [p for p in re.split(r"[/\\]+", cleaned) if p]
+    if not parts:
+        return ""
+    name = parts[-1]
+    if re.fullmatch(r"[A-Za-z]:", name):
+        return ""
+    return name
+
+
+def load_session_meta() -> tuple[dict[str, str], dict[str, str]]:
+    """Best-effort lookup of human-readable T3 thread titles and project names by native session id."""
     titles: dict[str, str] = {}
+    projects: dict[str, str] = {}
     if not T3_STATE_DB.exists():
-        return titles
+        return titles, projects
     con = None
     try:
         con = sqlite3.connect(sqlite_ro_uri(T3_STATE_DB), uri=True, timeout=1.5)
@@ -305,11 +326,29 @@ def load_session_titles() -> dict[str, str]:
                 "SELECT thread_id, title FROM orchestration_v2_projection_threads WHERE title IS NOT NULL"
             ).fetchall()
         }
+        thread_projects: dict[str, str] = {}
+        try:
+            proj_names = {
+                str(r[0]): str(r[1])
+                for r in cur.execute(
+                    "SELECT project_id, name FROM orchestration_v2_projection_projects WHERE name IS NOT NULL"
+                ).fetchall()
+            }
+            for tid, pid in cur.execute(
+                "SELECT thread_id, project_id FROM orchestration_v2_projection_threads WHERE project_id IS NOT NULL"
+            ).fetchall():
+                pname = proj_names.get(str(pid), "")
+                if pname:
+                    thread_projects[str(tid)] = pname
+        except sqlite3.Error:
+            pass
         for tid, payload_json in cur.execute(
             "SELECT thread_id, payload_json FROM orchestration_v2_projection_provider_threads WHERE payload_json IS NOT NULL"
         ).fetchall():
-            title = thread_titles.get(tid)
-            if not title:
+            tkey = str(tid)
+            title = thread_titles.get(tkey)
+            proj = thread_projects.get(tkey, "")
+            if not title and not proj:
                 continue
             try:
                 pl = json.loads(payload_json)
@@ -317,19 +356,31 @@ def load_session_titles() -> dict[str, str]:
                 continue
             ref = pl.get("nativeThreadRef")
             if isinstance(ref, dict) and isinstance(ref.get("nativeId"), str) and ref["nativeId"]:
-                titles[ref["nativeId"].lower()] = title
+                nid = ref["nativeId"].lower()
+                if title:
+                    titles[nid] = title
+                if proj:
+                    projects[nid] = proj
             for field in ("nativeThreadId", "providerThreadId", "externalThreadId", "id"):
                 val = pl.get(field)
                 if isinstance(val, str) and val:
                     m = re.search(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", val.lower())
                     if m:
-                        titles[m.group(1)] = title
+                        nid = m.group(1)
+                        if title:
+                            titles[nid] = title
+                        if proj:
+                            projects[nid] = proj
     except Exception:
         pass
     finally:
         if con is not None:
             con.close()
-    return titles
+    return titles, projects
+
+
+def load_session_titles() -> dict[str, str]:
+    return load_session_meta()[0]
 
 
 # ---- Source discovery ----
@@ -358,12 +409,14 @@ def list_sources_status() -> list[dict[str, Any]]:
     for label, p in [
         ("codex-sessions", HOME / ".codex" / "sessions"),
         ("codex-archived", HOME / ".codex" / "archived_sessions"),
+        ("claude-projects", claude_projects_dir()),
     ]:
         exists = p.exists()
         cnt = 0
         if exists:
+            exts = (".jsonl",) if label == "claude-projects" else (".jsonl", ".jsonl.zst")
             for _, _, fnames in os.walk(p):
-                cnt += sum(1 for f in fnames if f.endswith((".jsonl", ".jsonl.zst")))
+                cnt += sum(1 for f in fnames if f.endswith(exts))
         status.append({"label": label, "path": str(p), "files": cnt, "available": exists})
     return status
 
@@ -409,8 +462,10 @@ def scan_antigravity(
     cutoff_mtime: float,
     tz: datetime.timezone,
     enum_map: dict[int, str],
+    projects: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     records, warnings, seen = [], [], set()
+    proj_map = projects or {}
     for label, directory in discover_antigravity_dirs():
         try:
             paths = sorted(path for path in directory.iterdir() if path.suffix.lower() == ".db")
@@ -430,6 +485,8 @@ def scan_antigravity(
             except (OSError, sqlite3.Error, ValueError, OverflowError) as ex:
                 warnings.append(f"تعذرت قراءة {path.name} ({ex})")
                 continue
+            sid = path.stem
+            proj = proj_map.get(sid.lower(), "")
             for ts, ids, values in events:
                 day = day_of_ms(ts, tz)
                 if day < cutoff_day or any(k in seen for k in ids):
@@ -437,7 +494,7 @@ def scan_antigravity(
                 seen.update(ids)
                 enum, uncached, cached, cw, output, reasoning = values
                 records.append({
-                    "provider": "antigravity", "source": label, "session": path.stem,
+                    "provider": "antigravity", "source": label, "session": sid, "project": proj,
                     "ts_ms": ts, "day": day, "hour": hour_of_ms(ts, tz),
                     "model": enum_map.get(enum) or hint or f"ag-enum-{enum}",
                     "uncached": uncached, "cached": cached, "cache_write": cw,
@@ -461,7 +518,7 @@ def _codex_events(path: Path, version, compressed: bool):
     # size and mtime are part of the key. Dedupe and day filters run afterwards.
     events = []
     bad = 0
-    session, model, prev = path.name, "unknown", None
+    session, model, project, prev = path.name, "unknown", "", None
     opener = _zstd.open if compressed else open
     with opener(path, "rt", encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -474,9 +531,12 @@ def _codex_events(path: Path, version, compressed: bool):
                 pl = obj.get("payload")
                 if not isinstance(pl, dict):
                     continue
-                if obj.get("type") == "session_meta" and isinstance(pl.get("id"), str) and pl["id"]:
-                    if session != pl["id"]:
-                        session, model, prev = pl["id"], "unknown", None
+                if obj.get("type") == "session_meta":
+                    if isinstance(pl.get("id"), str) and pl["id"] and session != pl["id"]:
+                        session, model, project, prev = pl["id"], "unknown", "", None
+                    p_cwd = project_name_from_cwd(pl.get("cwd"))
+                    if p_cwd:
+                        project = p_cwd
                 elif obj.get("type") == "turn_context" and isinstance(pl.get("model"), str) and pl["model"]:
                     model = pl["model"]
                 elif obj.get("type") == "event_msg" and pl.get("type") == "token_count":
@@ -500,7 +560,7 @@ def _codex_events(path: Path, version, compressed: bool):
                         delta = last
                     prev = total
                     if any(delta[:4]):
-                        events.append((session, model, ts, total, delta))
+                        events.append((session, model, ts, total, delta, project))
             except (ValueError, TypeError, OverflowError, RecursionError):
                 bad += 1
     return events, bad
@@ -541,7 +601,7 @@ def scan_codex(
                     continue
                 if bad:
                     warnings.append(f"{fn} — عدد السطور التالفة التي تم تخطيها {bad}")
-                for session, model, ts, total, delta in events:
+                for session, model, ts, total, delta, project in events:
                     day = day_of_ms(ts, tz)
                     key = (session, ts, total)
                     if day < cutoff_day or key in seen:
@@ -549,12 +609,106 @@ def scan_codex(
                     seen.add(key)
                     inp, cached, cw, output, reasoning = delta
                     records.append({
-                        "provider": "codex", "source": label, "session": session,
+                        "provider": "codex", "source": label, "session": session, "project": project,
                         "ts_ms": ts, "day": day, "hour": hour_of_ms(ts, tz), "model": model,
                         "uncached": max(0, inp - cached - cw), "cached": cached,
                         "cache_write": cw, "output": output, "reasoning": reasoning,
                     })
     return records, warnings
+
+
+@lru_cache(maxsize=256)
+def _claude_events(path: Path, version):
+    events = []
+    bad = 0
+    default_session = path.stem
+    with open(path, "rt", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+                if not isinstance(obj, dict):
+                    raise ValueError()
+                if obj.get("type") != "assistant":
+                    continue
+                msg = obj.get("message")
+                if not isinstance(msg, dict):
+                    continue
+                usage = msg.get("usage")
+                if not isinstance(usage, dict):
+                    continue
+                vals = []
+                for field in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens", "thinking_tokens"):
+                    raw = usage.get(field, 0)
+                    if raw is None:
+                        raw = 0
+                    if type(raw) is not int or raw < 0 or raw > 2**53 - 1:
+                        raise ValueError("invalid counter")
+                    vals.append(raw)
+                inp, cached, cw, output, reasoning = vals
+                if inp + cached + cw + output == 0:
+                    continue
+                model = msg.get("model")
+                if not isinstance(model, str) or not model or model == "<synthetic>":
+                    continue
+                ts = iso_to_ms(obj.get("timestamp"))
+                if not ts or ts < 0 or ts > 253402214400000:
+                    raise ValueError("invalid timestamp")
+                session = obj.get("sessionId") if isinstance(obj.get("sessionId"), str) and obj["sessionId"] else default_session
+                project = project_name_from_cwd(obj.get("cwd"))
+                req_id = obj.get("requestId") if isinstance(obj.get("requestId"), str) else ""
+                msg_id = msg.get("id") if isinstance(msg.get("id"), str) else ""
+                dedupe = ("id", msg_id, req_id) if (msg_id or req_id) else ("sig", session, ts, inp, cached, cw, output)
+                events.append((dedupe, session, model, ts, (inp, cached, cw, output, reasoning), project))
+            except (ValueError, TypeError, OverflowError, RecursionError):
+                bad += 1
+    return events, bad
+
+
+def scan_claude(
+    cutoff_day: str,
+    cutoff_mtime: float,
+    tz: datetime.timezone,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    base = claude_projects_dir()
+    if not base.exists():
+        return [], []
+    warnings: list[str] = []
+    # Claude Code streaming can emit multiple lines for the same message/request
+    # with growing token counts; keep the largest snapshot per key.
+    best: dict[Any, tuple[int, dict[str, Any]]] = {}
+    for root, dirs, files in os.walk(base, onerror=lambda ex: warnings.append(str(ex))):
+        dirs.sort()
+        for fn in sorted(files):
+            if not fn.endswith(".jsonl"):
+                continue
+            path = Path(root) / fn
+            try:
+                stat = path.stat()
+                if stat.st_mtime < cutoff_mtime:
+                    continue
+                events, bad = _claude_events(path, _fingerprint(stat))
+            except Exception as ex:
+                warnings.append(f"تعذّرت قراءة {fn} ({type(ex).__name__})")
+                continue
+            if bad:
+                warnings.append(f"{fn} — عدد السطور التالفة التي تم تخطيها {bad}")
+            for dedupe, session, model, ts, (inp, cached, cw, output, reasoning), project in events:
+                day = day_of_ms(ts, tz)
+                if day < cutoff_day:
+                    continue
+                tot = inp + cached + cw + output
+                prev = best.get(dedupe)
+                if prev is not None and (prev[0] > tot or (prev[0] == tot and prev[1]["ts_ms"] >= ts)):
+                    continue
+                best[dedupe] = (tot, {
+                    "provider": "claude", "source": "claude-projects", "session": session, "project": project,
+                    "ts_ms": ts, "day": day, "hour": hour_of_ms(ts, tz), "model": model,
+                    "uncached": inp, "cached": cached, "cache_write": cw,
+                    "output": output, "reasoning": reasoning,
+                })
+    return [entry[1] for entry in best.values()], warnings
 
 
 # ---- Aggregation ----
@@ -640,6 +794,25 @@ def group_by_source(
     return out
 
 
+def group_by_project(
+    subset: list[dict[str, Any]],
+    rate_cache: dict[str, dict[str, Any] | None],
+    rate_doc: dict[str, Any],
+) -> list[dict[str, Any]]:
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for r in subset:
+        proj = r.get("project") or ""
+        groups.setdefault(proj, []).append(r)
+    out = []
+    for proj, rs in sorted(
+        groups.items(),
+        key=lambda x: -sum(r["uncached"] + r["cached"] + r["cache_write"] + r["output"] for r in x[1]),
+    ):
+        providers = sorted({r["provider"] for r in rs})
+        out.append({"project": proj, "providers": providers, **aggregate_subset(rs, rate_cache, rate_doc)})
+    return out
+
+
 def group_sessions(
     subset: list[dict[str, Any]],
     rate_cache: dict[str, dict[str, Any] | None],
@@ -657,11 +830,13 @@ def group_sessions(
     )[:limit]:
         days = sorted({r["day"] for r in rs})
         models = sorted({r["model"] for r in rs})
+        proj = next((r.get("project", "") for r in rs if r.get("project")), "")
         out.append({
             "provider": pv,
             "source": rs[0]["source"],
             "session": sid[:8],
             "session_full": sid,
+            "project": proj,
             "title": titles.get(sid.lower(), ""),
             "days": days,
             "models": models,
@@ -677,14 +852,17 @@ def collect_report(
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     days_window = max(1, min(365, int(days)))
+    if provider not in ("all", "antigravity", "codex", "claude"):
+        provider = "all"
     tz = get_local_tz(tz_offset)
     now = datetime.datetime.now(tz)
+    now_ms = int(now.timestamp() * 1000)
     today_date = now.date()
     today_s = today_date.isoformat()
     yest_s = (today_date - datetime.timedelta(days=1)).isoformat()
 
-    # Always scan at least 7 days so Today / Yesterday / 7d summary stay accurate
-    scan_days = max(7, days_window)
+    # Always scan at least 14 days so Today / Yesterday / 7d vs prior-7d stay accurate
+    scan_days = max(14, days_window)
     cutoff_date = today_date - datetime.timedelta(days=scan_days - 1)
     cutoff_day = cutoff_date.isoformat()
     cutoff_mtime = datetime.datetime.combine(
@@ -695,26 +873,53 @@ def collect_report(
     warnings: list[str] = []
     rate_sources = []
     rate_doc = load_rates(rate_sources, warnings)
-    titles = load_session_titles()
+    titles, ag_projects = load_session_meta()
 
     records: list[dict[str, Any]] = []
     if provider in ("all", "antigravity"):
-        ag_r, ag_w = scan_antigravity(cutoff_day, cutoff_mtime, tz, enum_map)
+        ag_r, ag_w = scan_antigravity(cutoff_day, cutoff_mtime, tz, enum_map, ag_projects)
         records.extend(ag_r)
         warnings.extend(ag_w)
     if provider in ("all", "codex"):
         cx_r, cx_w = scan_codex(cutoff_day, cutoff_mtime, tz)
         records.extend(cx_r)
         warnings.extend(cx_w)
+    if provider in ("all", "claude"):
+        cl_r, cl_w = scan_claude(cutoff_day, cutoff_mtime, tz)
+        records.extend(cl_r)
+        warnings.extend(cl_w)
 
     rate_cache: dict[str, dict[str, Any] | None] = {}
     week_days = [(today_date - datetime.timedelta(days=i)).isoformat() for i in range(6, -1, -1)]
+    prev_week_days = [(today_date - datetime.timedelta(days=i)).isoformat() for i in range(13, 6, -1)]
     window_days = [(today_date - datetime.timedelta(days=i)).isoformat() for i in range(days_window - 1, -1, -1)]
 
     today_recs = [r for r in records if r["day"] == today_s]
     yest_recs = [r for r in records if r["day"] == yest_s]
     week_recs = [r for r in records if r["day"] in week_days]
+    prev_week_recs = [r for r in records if r["day"] in prev_week_days]
     win_recs = [r for r in records if r["day"] in window_days]
+
+    def _burn(hours: int) -> dict[str, Any]:
+        lo = now_ms - hours * 3600 * 1000
+        sub = [r for r in records if lo <= r["ts_ms"] <= now_ms]
+        a = aggregate_subset(sub, rate_cache, rate_doc)
+        a["hours"] = hours
+        a["rate_per_hour_total"] = round(a["total_all"] / hours, 1)
+        a["rate_per_hour_fresh"] = round(a["fresh_io"] / hours, 1)
+        return a
+
+    burn_rate = {"last_5h": _burn(5), "last_24h": _burn(24)}
+    previous_periods = {"week": aggregate_subset(prev_week_recs, rate_cache, rate_doc)}
+    providers_week = {}
+    for pv in ("antigravity", "codex", "claude"):
+        a = aggregate_subset([r for r in week_recs if r["provider"] == pv], rate_cache, rate_doc)
+        providers_week[pv] = {
+            "total_all": a["total_all"],
+            "fresh_io": a["fresh_io"],
+            "calls": a["calls"],
+            "cost_usd": a["cost_usd"],
+        }
 
     periods = {
         "today": aggregate_subset(today_recs, rate_cache, rate_doc),
@@ -729,6 +934,7 @@ def collect_report(
         a = aggregate_subset(sub, rate_cache, rate_doc)
         ag_a = aggregate_subset([r for r in sub if r["provider"] == "antigravity"], rate_cache, rate_doc)
         cx_a = aggregate_subset([r for r in sub if r["provider"] == "codex"], rate_cache, rate_doc)
+        cl_a = aggregate_subset([r for r in sub if r["provider"] == "claude"], rate_cache, rate_doc)
         daily.append({
             "day": d,
             "wd": datetime.date.fromisoformat(d).strftime("%a"),
@@ -737,6 +943,8 @@ def collect_report(
             "ag_fresh": ag_a["fresh_io"],
             "cx_total": cx_a["total_all"],
             "cx_fresh": cx_a["fresh_io"],
+            "cl_total": cl_a["total_all"],
+            "cl_fresh": cl_a["fresh_io"],
         })
 
     hourly: dict[str, list[dict[str, Any]]] = {}
@@ -767,6 +975,9 @@ def collect_report(
         "warnings": warnings,
         "rate_sources": rate_sources,
         "sources_status": list_sources_status(),
+        "burn_rate": burn_rate,
+        "previous_periods": previous_periods,
+        "providers_week": providers_week,
         "periods": periods,
         "daily": daily,
         "hourly": hourly,
@@ -781,6 +992,12 @@ def collect_report(
             "yesterday": group_by_source(yest_recs, rate_cache, rate_doc),
             "week": group_by_source(week_recs, rate_cache, rate_doc),
             "window": group_by_source(win_recs, rate_cache, rate_doc),
+        },
+        "projects": {
+            "today": group_by_project(today_recs, rate_cache, rate_doc),
+            "yesterday": group_by_project(yest_recs, rate_cache, rate_doc),
+            "week": group_by_project(week_recs, rate_cache, rate_doc),
+            "window": group_by_project(win_recs, rate_cache, rate_doc),
         },
         "sessions": {
             "today": group_sessions(today_recs, rate_cache, rate_doc, titles),
@@ -819,6 +1036,7 @@ def export_csv_bytes(days: int = 30, provider: str = "all", tz_offset: float | N
             d["cache_hit_pct"],
             d["ag_total"],
             d["cx_total"],
+            d["cl_total"],
             d["cost_usd"],
             d["savings_usd"],
             d["unpriced_calls"], status, len(stats["warnings"]),

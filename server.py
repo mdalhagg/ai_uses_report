@@ -80,7 +80,7 @@ class ReportHandler(SimpleHTTPRequestHandler):
             except ValueError:
                 days = 30
             provider = (qs.get("provider") or ["all"])[0]
-            if provider not in ("all", "antigravity", "codex"):
+            if provider not in ("all", "antigravity", "codex", "claude"):
                 provider = "all"
             tz_raw = (qs.get("tz") or [None])[0]
             tz_off = self.default_tz_offset
@@ -114,7 +114,7 @@ class ReportHandler(SimpleHTTPRequestHandler):
             except ValueError:
                 days = 30
             provider = (qs.get("provider") or ["all"])[0]
-            if provider not in ("all", "antigravity", "codex"):
+            if provider not in ("all", "antigravity", "codex", "claude"):
                 provider = "all"
             try:
                 period = (qs.get("period") or [None])[0]

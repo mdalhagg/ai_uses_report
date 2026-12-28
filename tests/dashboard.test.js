@@ -9,6 +9,7 @@ const { setImmediate: settle } = require("node:timers/promises");
 
 const read = (name) => readFileSync(path.join(__dirname, "..", name), "utf8");
 const html = read("static/index.html");
+const i18n = read("static/i18n.js");
 const app = read("static/app.js");
 
 // Run the shipped script against just the DOM events and elements used by the dashboard.
@@ -17,6 +18,7 @@ function element(dataset = {}) {
   const classes = new Set();
   return {
     dataset,
+    style: {},
     classList: {
       add: (c) => classes.add(c),
       remove: (c) => classes.delete(c),
@@ -58,8 +60,8 @@ function dashboard(initialView = "usage") {
       pending.push({ url, reject, reply: (data) => resolve({ ok: true, json: async () => data }) });
     }),
   };
-  vm.runInNewContext(app, context);
-  return { ids, periods, categories, pending, copied, window };
+  vm.runInNewContext(i18n + "\n" + app, context);
+  return { ids, periods, categories, pending, copied, window, document };
 }
 
 function stats(provider = "all", days = 7, values = {}, sessions = []) {
@@ -217,4 +219,35 @@ test("inventory separates manifests, failed attempts and installed models, keepi
   await settle();
   assert.equal(ids.warnBanner.textContent, "inventory warning");
   assert.equal(ids.errorBanner.classList.contains("hidden"), true);
+});
+
+test("bilingual AR/EN toggle switches dir, lang, labels, and printable HTML export", async () => {
+  const { ids, pending, window, document } = dashboard();
+  const exported = [];
+  window.__AIUSES_EXPORT_HTML__ = async (content, filename) => exported.push({ content, filename });
+  const data = stats("all", 7, { total_all: 500, fresh_io: 250 });
+  data.burn_rate = {
+    last_5h: { calls: 1, total_all: 120, fresh_io: 60, rate_per_hour_total: 24, rate_per_hour_fresh: 12, cost_usd: 0.25, unpriced_calls: 0 },
+    last_24h: { calls: 2, total_all: 500, fresh_io: 250, rate_per_hour_total: 20.8, rate_per_hour_fresh: 10.4, cost_usd: 0.9, unpriced_calls: 0 },
+  };
+  data.previous_periods = { week: { total_all: 400, fresh_io: 200 } };
+  data.projects = { today: [], yesterday: [], week: [{ project: "demo-app", providers: ["claude"], calls: 2, sessions: 1, total_all: 500, fresh_io: 250, cost_usd: 0.9, unpriced_calls: 0 }], window: [] };
+  pending[0].reply(data);
+  await settle();
+  assert.equal(document.documentElement.lang, "ar");
+  assert.equal(document.documentElement.dir, "rtl");
+  assert.match(ids.burnPaceDelta.textContent, /\+25\.0%/);
+  assert.match(ids.projectsBody.innerHTML, /demo-app/);
+
+  ids.langBtn.click();
+  assert.equal(document.documentElement.lang, "en");
+  assert.equal(document.documentElement.dir, "ltr");
+  assert.equal(ids.langBtn.textContent, "ع");
+  assert.equal(ids.themeBtn.textContent, "Dark mode");
+
+  await ids.htmlReportBtn.click();
+  assert.equal(exported.length, 1);
+  assert.match(exported[0].filename, /-en\.html$/);
+  assert.match(exported[0].content, /<html lang="en" dir="ltr">/);
+  assert.match(exported[0].content, /demo-app/);
 });

@@ -17,43 +17,45 @@
         </div>
       </div>
 
-      <div class="view-switch" role="tablist" aria-label="القسم الرئيسي">
-        <button type="button" id="viewUsageBtn" class="vtab active" aria-selected="true">الاستهلاك</button>
-        <button type="button" id="viewModelsBtn" class="vtab" aria-selected="false">جميع النماذج</button>
+      <div class="view-switch" role="tablist" aria-label="القسم الرئيسي" data-i18n-aria="mainSectionAria">
+        <button type="button" id="viewUsageBtn" class="vtab active" aria-selected="true" data-i18n="tabUsage">الاستهلاك</button>
+        <button type="button" id="viewModelsBtn" class="vtab" aria-selected="false" data-i18n="tabModels">جميع النماذج</button>
       </div>
 
-      <nav class="period-tabs" id="usagePeriodTabs" role="tablist" aria-label="الفترة الزمنية">
-        <button type="button" role="tab" data-period="today" class="tab">اليوم</button>
-        <button type="button" role="tab" data-period="yesterday" class="tab">أمس</button>
-        <button type="button" role="tab" data-period="week" class="tab active" aria-selected="true">7 أيام</button>
-        <button type="button" role="tab" data-period="month" class="tab">30 يوم</button>
-        <button type="button" role="tab" data-period="quarter" class="tab">90 يوم</button>
+      <nav class="period-tabs" id="usagePeriodTabs" role="tablist" aria-label="الفترة الزمنية" data-i18n-aria="periodAria">
+        <button type="button" role="tab" data-period="today" class="tab" data-i18n="periodToday">اليوم</button>
+        <button type="button" role="tab" data-period="yesterday" class="tab" data-i18n="periodYesterday">أمس</button>
+        <button type="button" role="tab" data-period="week" class="tab active" aria-selected="true" data-i18n="periodWeek">7 أيام</button>
+        <button type="button" role="tab" data-period="month" class="tab" data-i18n="periodMonth">30 يوم</button>
+        <button type="button" role="tab" data-period="quarter" class="tab" data-i18n="periodQuarter">90 يوم</button>
       </nav>
 
       <div class="actions">
-        <select id="providerSelect" class="ctrl usage-only" aria-label="المزوّد">
-          <option value="all">كل المزوّدين</option>
+        <select id="providerSelect" class="ctrl usage-only" aria-label="المزوّد" data-i18n-aria="providerAria">
+          <option value="all" data-i18n="providerAll">كل المزوّدين</option>
           <option value="antigravity">Antigravity</option>
           <option value="codex">Codex</option>
+          <option value="claude">Claude Code</option>
         </select>
 
-        <div class="seg usage-only" role="group" aria-label="طريقة الحساب">
-          <button type="button" id="modeTotal" class="active">شامل الكاش</button>
-          <button type="button" id="modeFresh">جديد + إخراج</button>
+        <div class="seg usage-only" role="group" aria-label="طريقة الحساب" data-i18n-aria="modeAria">
+          <button type="button" id="modeTotal" class="active" data-i18n="modeTotal">شامل الكاش</button>
+          <button type="button" id="modeFresh" data-i18n="modeFresh">جديد + إخراج</button>
         </div>
 
-        <button type="button" id="refreshBtn" class="btn btn-primary" title="إعادة فحص السجلات الآن">
+        <button type="button" id="refreshBtn" class="btn btn-primary" title="إعادة فحص السجلات الآن" data-i18n-title="refreshTitle">
           <span class="spin-icon" aria-hidden="true">↻</span>
-          <span>تحديث</span>
+          <span data-i18n="refresh">تحديث</span>
         </button>
 
-        <select id="autoRefresh" class="ctrl usage-only" aria-label="تحديث تلقائي">
-          <option value="0">يدوي</option>
-          <option value="30">كل 30 ث</option>
-          <option value="60">كل 60 ث</option>
+        <select id="autoRefresh" class="ctrl usage-only" aria-label="تحديث تلقائي" data-i18n-aria="autoRefreshAria">
+          <option value="0" data-i18n="autoManual">يدوي</option>
+          <option value="30" data-i18n="auto30">كل 30 ث</option>
+          <option value="60" data-i18n="auto60">كل 60 ث</option>
         </select>
 
-        <button type="button" id="themeBtn" class="btn" title="تبديل المظهر">الوضع الداكن</button>
+        <button type="button" id="langBtn" class="btn" title="Switch to English">EN</button>
+        <button type="button" id="themeBtn" class="btn" title="تبديل المظهر" data-i18n-title="themeTitle">الوضع الداكن</button>
       </div>
     </div>
   </header>
@@ -61,14 +63,14 @@
   <main class="page">
     <div id="errorBanner" class="banner banner-error hidden" role="alert">
       <span id="errorText"></span>
-      <button type="button" class="btn" id="retryBtn">إعادة المحاولة</button>
+      <button type="button" class="btn" id="retryBtn" data-i18n="retry">إعادة المحاولة</button>
     </div>
 
     <div id="warnBanner" class="banner banner-warn hidden" role="status"></div>
 
     <div id="usageView" class="view-stack hidden">
     <!-- Hero Telemetry Ledger Strip -->
-    <section class="ledger" aria-label="ملخص الاستهلاك">
+    <section class="ledger" aria-label="ملخص الاستهلاك" data-i18n-aria="summaryAria">
       <div class="ledger-hero">
         <div class="ledger-label" id="heroLabel">آخر 7 أيام</div>
         <div class="hero-row">
@@ -80,27 +82,56 @@
       </div>
 
       <div class="ledger-cell">
-        <div class="ledger-label">اليوم</div>
+        <div class="ledger-label" data-i18n="periodToday">اليوم</div>
         <div class="cell-value num" id="kpiToday">—</div>
         <div class="cell-sub" id="kpiTodaySub">—</div>
       </div>
 
       <div class="ledger-cell">
-        <div class="ledger-label">أمس</div>
+        <div class="ledger-label" data-i18n="periodYesterday">أمس</div>
         <div class="cell-value num" id="kpiYesterday">—</div>
         <div class="cell-sub" id="kpiYesterdaySub">—</div>
       </div>
 
       <div class="ledger-cell">
-        <div class="ledger-label">كفاءة الكاش</div>
+        <div class="ledger-label" data-i18n="cacheEff">كفاءة الكاش</div>
         <div class="cell-value num" id="kpiCache">—</div>
         <div class="cell-sub" id="kpiCacheSub">—</div>
       </div>
 
       <div class="ledger-cell">
-        <div class="ledger-label">التكلفة المرجعية*</div>
+        <div class="ledger-label" data-i18n="refCost">التكلفة المرجعية*</div>
         <div class="cell-value num" id="kpiCost">—</div>
         <div class="cell-sub" id="kpiCostSub">—</div>
+      </div>
+    </section>
+
+    <!-- Rolling Burn Rate & Weekly Pace Strip -->
+    <section class="burn-strip" aria-label="معدل الاستهلاك المتدحرج" data-i18n-aria="burnStripAria">
+      <div class="burn-cell">
+        <div class="burn-head">
+          <span class="ledger-label" data-i18n="burn5hTitle">آخر 5 ساعات</span>
+          <span class="burn-val num" id="burn5hVal">—</span>
+        </div>
+        <div class="burn-bar"><span id="burn5hBar" style="width:0%"></span></div>
+        <div class="cell-sub" id="burn5hSub">—</div>
+      </div>
+
+      <div class="burn-cell">
+        <div class="burn-head">
+          <span class="ledger-label" data-i18n="burn24hTitle">آخر 24 ساعة</span>
+          <span class="burn-val num" id="burn24hVal">—</span>
+        </div>
+        <div class="burn-bar"><span id="burn24hBar" class="burn-bar-cx" style="width:0%"></span></div>
+        <div class="cell-sub" id="burn24hSub">—</div>
+      </div>
+
+      <div class="burn-cell">
+        <div class="burn-head">
+          <span class="ledger-label" data-i18n="burnPaceTitle">وتيرة 7 أيام مقابل السابقة</span>
+          <span class="delta hidden" id="burnPaceDelta"></span>
+        </div>
+        <div class="cell-sub" id="burnPaceSub">—</div>
       </div>
     </section>
 
@@ -114,11 +145,12 @@
         <div class="legend">
           <span class="leg"><span class="sw sw-ag"></span>Antigravity</span>
           <span class="leg"><span class="sw sw-cx"></span>Codex</span>
-          <span class="leg"><span class="sw-dash"></span>متوسط 7 أيام</span>
+          <span class="leg"><span class="sw sw-cl"></span>Claude Code</span>
+          <span class="leg"><span class="sw-dash"></span><span data-i18n="avg7dLegend">متوسط 7 أيام</span></span>
         </div>
       </div>
       <div class="chart-stage">
-        <svg id="dailySvg" class="chart" viewBox="0 0 1000 250" role="img" aria-label="الاستهلاك اليومي للتوكنز"></svg>
+        <svg id="dailySvg" class="chart" viewBox="0 0 1000 250" role="img" aria-label="الاستهلاك اليومي للتوكنز" data-i18n-aria="dailyChartAria"></svg>
       </div>
     </section>
 
@@ -127,23 +159,23 @@
       <div class="panel">
         <div class="panel-head">
           <div>
-            <h2 class="panel-title">ساعات الذروة: اليوم مقابل أمس</h2>
-            <p class="panel-sub">معدل الاستهلاك خلال 24 ساعة</p>
+            <h2 class="panel-title" data-i18n="hourlyTitle">ساعات الذروة: اليوم مقابل أمس</h2>
+            <p class="panel-sub" data-i18n="hourlySub">معدل الاستهلاك خلال 24 ساعة</p>
           </div>
           <div class="legend">
-            <span class="leg"><span class="sw sw-ag"></span>اليوم</span>
-            <span class="leg"><span class="sw sw-pk"></span>أمس</span>
+            <span class="leg"><span class="sw sw-ag"></span><span data-i18n="periodToday">اليوم</span></span>
+            <span class="leg"><span class="sw sw-pk"></span><span data-i18n="periodYesterday">أمس</span></span>
           </div>
         </div>
         <div class="chart-stage">
-          <svg id="hourlySvg" class="chart" viewBox="0 0 640 210" role="img" aria-label="توزيع الاستهلاك بالساعة"></svg>
+          <svg id="hourlySvg" class="chart" viewBox="0 0 640 210" role="img" aria-label="توزيع الاستهلاك بالساعة" data-i18n-aria="hourlyChartAria"></svg>
         </div>
       </div>
 
       <div class="panel">
         <div class="panel-head">
           <div>
-            <h2 class="panel-title">المصادر وتفصيل الإخراج</h2>
+            <h2 class="panel-title" data-i18n="sourcesTitle">المصادر وتفصيل الإخراج</h2>
             <p class="panel-sub" id="sourcesSub">—</p>
           </div>
         </div>
@@ -156,46 +188,73 @@
     <section class="panel" id="heatmapSection">
       <div class="panel-head">
         <div>
-          <h2 class="panel-title">إيقاع النشاط اليومي</h2>
+          <h2 class="panel-title" data-i18n="heatmapTitle">إيقاع النشاط اليومي</h2>
           <p class="panel-sub" id="heatmapSub">كثافة الاستهلاك خلال الفترة الممسوحة</p>
         </div>
         <div class="heat-scale">
-          <span>أقل</span>
+          <span data-i18n="less">أقل</span>
           <span class="hc hc-0"></span>
           <span class="hc hc-1"></span>
           <span class="hc hc-2"></span>
           <span class="hc hc-3"></span>
           <span class="hc hc-4"></span>
-          <span>أعلى</span>
+          <span data-i18n="more">أعلى</span>
         </div>
       </div>
       <div id="heatmapGrid" class="heatmap-grid"></div>
+    </section>
+
+    <!-- Projects Breakdown -->
+    <section class="panel" id="projectsSection">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title" data-i18n="projectsTitle">استهلاك المشاريع</h2>
+          <p class="panel-sub" id="projectsSub">—</p>
+        </div>
+      </div>
+      <div class="tbl-wrap">
+        <table id="projectsTable">
+          <thead>
+            <tr>
+              <th data-i18n="projectColName">المشروع</th>
+              <th data-i18n="projectColAgents">الوكلاء</th>
+              <th data-i18n="projectColCalls">الاستدعاءات</th>
+              <th data-i18n="projectColSessions">الجلسات</th>
+              <th data-i18n="projectColShare">الحصة</th>
+              <th data-i18n="projectColTokens">التوكنز</th>
+              <th data-i18n="projectColCost">التكلفة*</th>
+            </tr>
+          </thead>
+          <tbody id="projectsBody"></tbody>
+        </table>
+      </div>
     </section>
 
     <!-- Models Table -->
     <section class="panel">
       <div class="panel-head">
         <div>
-          <h2 class="panel-title">النماذج والمزوّدون</h2>
+          <h2 class="panel-title" data-i18n="modelsTitle">النماذج والمزوّدون</h2>
           <p class="panel-sub" id="modelsSub">—</p>
         </div>
         <div class="panel-actions">
-          <button type="button" id="copyBtn" class="btn" disabled>نسخ ملخص</button>
-          <a id="csvLink" class="btn" aria-disabled="true" download>تصدير CSV</a>
+          <button type="button" id="copyBtn" class="btn" disabled data-i18n="copyBtn">نسخ ملخص</button>
+          <button type="button" id="htmlReportBtn" class="btn" disabled data-i18n="htmlBtn" data-i18n-title="htmlBtnTitle" title="تصدير تقرير صفحة واحدة قابل للطباعة / PDF">تقرير HTML</button>
+          <a id="csvLink" class="btn" aria-disabled="true" download data-i18n="csvBtn">تصدير CSV</a>
         </div>
       </div>
       <div class="tbl-wrap">
         <table id="modelsTable">
           <thead>
             <tr>
-              <th>النموذج</th>
-              <th class="sortable" data-sort="calls">الاستدعاءات</th>
-              <th class="sortable" data-sort="share">الحصة</th>
-              <th class="sortable" data-sort="uncached">إدخال جديد</th>
-              <th class="sortable" data-sort="cached">من الكاش</th>
-              <th class="sortable" data-sort="output">الإخراج (التفكير)</th>
-              <th class="sortable" data-sort="cache_hit_pct">الكاش %</th>
-              <th class="sortable" data-sort="cost_usd">التكلفة*</th>
+              <th data-i18n="colModel">النموذج</th>
+              <th class="sortable" data-sort="calls" data-i18n="colCalls">الاستدعاءات</th>
+              <th class="sortable" data-sort="share" data-i18n="colShare">الحصة</th>
+              <th class="sortable" data-sort="uncached" data-i18n="colUncached">إدخال جديد</th>
+              <th class="sortable" data-sort="cached" data-i18n="colCached">من الكاش</th>
+              <th class="sortable" data-sort="output" data-i18n="colOutput">الإخراج (التفكير)</th>
+              <th class="sortable" data-sort="cache_hit_pct" data-i18n="colCachePct">الكاش %</th>
+              <th class="sortable" data-sort="cost_usd" data-i18n="colCost">التكلفة*</th>
             </tr>
           </thead>
           <tbody id="modelsBody"></tbody>
@@ -207,90 +266,90 @@
     <section class="panel">
       <div class="panel-head">
         <div>
-          <h2 class="panel-title">أعلى الجلسات استهلاكاً</h2>
+          <h2 class="panel-title" data-i18n="sessionsTitle">أعلى الجلسات استهلاكاً</h2>
           <p class="panel-sub" id="sessionsSub">—</p>
         </div>
-        <input type="search" id="sessionSearch" class="ctrl search-input" placeholder="ابحث بالمعرّف أو العنوان أو النموذج...">
+        <input type="search" id="sessionSearch" class="ctrl search-input" placeholder="ابحث بالمعرّف أو العنوان أو المشروع أو النموذج..." data-i18n-placeholder="sessionSearchPlaceholder">
       </div>
       <div class="tbl-wrap">
         <table>
           <thead>
             <tr>
-              <th>الجلسة</th>
-              <th>المصدر</th>
-              <th>التاريخ</th>
-              <th>النماذج</th>
-              <th>الاستدعاءات</th>
-              <th>الإجمالي</th>
-              <th>جديد + إخراج</th>
-              <th>الكاش %</th>
-              <th>التكلفة*</th>
+              <th data-i18n="colSession">الجلسة</th>
+              <th data-i18n="colSource">المصدر</th>
+              <th data-i18n="colDate">التاريخ</th>
+              <th data-i18n="colModels">النماذج</th>
+              <th data-i18n="colCalls">الاستدعاءات</th>
+              <th data-i18n="colTotal">الإجمالي</th>
+              <th data-i18n="colFresh">جديد + إخراج</th>
+              <th data-i18n="colCachePct">الكاش %</th>
+              <th data-i18n="colCost">التكلفة*</th>
             </tr>
           </thead>
           <tbody id="sessionsBody"></tbody>
         </table>
       </div>
-      <button type="button" id="moreSessions" class="btn hidden" aria-controls="sessionsBody">عرض المزيد من الجلسات</button>
+      <button type="button" id="moreSessions" class="btn hidden" aria-controls="sessionsBody" data-i18n="moreSessions">عرض المزيد من الجلسات</button>
     </section>
 
     <footer class="foot usage-only">
-      <div>* <span id="rateSources"></span>. التكلفة والتوفير تقديران لأسعار API، وليسا فاتورة اشتراك. «جزئي» يعني أن المبلغ يشمل الطلبات المسعّرة فقط.</div>
+      <div>* <span id="rateSources"></span>. <span data-i18n="footerDisclaimer">التكلفة والتوفير تقديران لأسعار API، وليسا فاتورة اشتراك. «جزئي» يعني أن المبلغ يشمل الطلبات المسعّرة فقط.</span></div>
       <div id="sourcesHealth" class="sources-health"></div>
     </footer>
     </div>
 
     <!-- Device AI Models Inventory View -->
     <div id="modelsView" class="view-stack hidden">
-      <section class="ledger" aria-label="ملخص النماذج المكتشفة">
+      <section class="ledger" aria-label="ملخص النماذج المكتشفة" data-i18n-aria="invSummaryAria">
         <div class="ledger-hero">
-          <div class="ledger-label">إجمالي النماذج الفريدة المكتشفة</div>
+          <div class="ledger-label" data-i18n="invHeroLabel">إجمالي النماذج الفريدة المكتشفة</div>
           <div class="hero-row">
             <div class="hero-value num" id="invUnique">—</div>
-            <span class="hero-unit">نموذج</span>
+            <span class="hero-unit" id="invUnit" data-i18n="unitModel">نموذج</span>
           </div>
           <div class="ledger-meta" id="invMeta">—</div>
         </div>
 
         <div class="ledger-cell">
-          <div class="ledger-label">أوزان محلية على القرص</div>
+          <div class="ledger-label" data-i18n="invLocalLabel">أوزان محلية على القرص</div>
           <div class="cell-value num" id="invLocalCount">—</div>
           <div class="cell-sub" id="invLocalSub">—</div>
         </div>
 
         <div class="ledger-cell">
-          <div class="ledger-label">مُستخدَمة في السجلات</div>
+          <div class="ledger-label" data-i18n="invUsedLabel">مُستخدَمة في السجلات</div>
           <div class="cell-value num" id="invUsedCount">—</div>
           <div class="cell-sub" id="invUsedSub">—</div>
         </div>
 
         <div class="ledger-cell">
-          <div class="ledger-label">كتالوجات الأدوات</div>
+          <div class="ledger-label" data-i18n="invCatalogLabel">كتالوجات الأدوات</div>
           <div class="cell-value num" id="invCatalogCount">—</div>
-          <div class="cell-sub">T3 · Codex · MiniMax</div>
+          <div class="cell-sub" data-i18n="invCatalogSub">T3 · Codex · MiniMax</div>
         </div>
 
         <div class="ledger-cell">
-          <div class="ledger-label">أدوات AI مثبّتة</div>
+          <div class="ledger-label" data-i18n="invToolsLabel">أدوات AI مثبّتة</div>
           <div class="cell-value num" id="invToolsCount">—</div>
-          <div class="cell-sub">مجلدات محلية فعّالة</div>
+          <div class="cell-sub" data-i18n="invToolsSub">مجلدات محلية فعّالة</div>
         </div>
       </section>
 
       <section class="panel">
         <div class="panel-head">
-          <div class="seg inventory-tabs" role="group" aria-label="تصنيف النماذج">
-            <button type="button" class="inv-tab active" data-cat="all" aria-pressed="true">الكل</button>
-            <button type="button" class="inv-tab" data-cat="local">محلية على القرص</button>
-            <button type="button" class="inv-tab" data-cat="missing">تعريفات بلا أوزان</button>
-            <button type="button" class="inv-tab" data-cat="used">مُستخدَمة فعلياً</button>
-            <button type="button" class="inv-tab" data-cat="failed">محاولات فاشلة فقط</button>
-            <button type="button" class="inv-tab" data-cat="catalog">كتالوجات الأدوات</button>
+          <div class="seg inventory-tabs" role="group" aria-label="تصنيف النماذج" data-i18n-aria="invCatAria">
+            <button type="button" class="inv-tab active" data-cat="all" aria-pressed="true" data-i18n="invCatAll">الكل</button>
+            <button type="button" class="inv-tab" data-cat="local" data-i18n="invCatLocal">محلية على القرص</button>
+            <button type="button" class="inv-tab" data-cat="missing" data-i18n="invCatMissing">تعريفات بلا أوزان</button>
+            <button type="button" class="inv-tab" data-cat="used" data-i18n="invCatUsed">مُستخدَمة فعلياً</button>
+            <button type="button" class="inv-tab" data-cat="failed" data-i18n="invCatFailed">محاولات فاشلة فقط</button>
+            <button type="button" class="inv-tab" data-cat="catalog" data-i18n="invCatCatalog">كتالوجات الأدوات</button>
           </div>
           <div class="panel-actions inv-filters">
-            <select id="invToolFilter" class="ctrl" aria-label="تصفية بالمصدر">
-              <option value="all">كل المصادر</option>
+            <select id="invToolFilter" class="ctrl" aria-label="تصفية بالمصدر" data-i18n-aria="invToolAria">
+              <option value="all" data-i18n="invToolAll">كل المصادر</option>
             </select>
-            <input type="search" id="invSearch" class="ctrl search-input" placeholder="ابحث باسم النموذج أو الأداة أو المسار...">
+            <input type="search" id="invSearch" class="ctrl search-input" placeholder="ابحث باسم النموذج أو الأداة أو المسار..." data-i18n-placeholder="invSearchPlaceholder">
           </div>
         </div>
 
@@ -298,13 +357,13 @@
           <table>
             <thead>
               <tr>
-                <th>النموذج</th>
-                <th>الحالة</th>
-                <th>المصدر / الأداة</th>
-                <th>الحجم / الاستهلاك</th>
-                <th>التسعير المرجعي</th>
-                <th>آخر ظهور</th>
-                <th>التفاصيل / المسار</th>
+                <th data-i18n="colModel">النموذج</th>
+                <th data-i18n="invColStatus">الحالة</th>
+                <th data-i18n="invColTool">المصدر / الأداة</th>
+                <th data-i18n="invColSize">الحجم / الاستهلاك</th>
+                <th data-i18n="invColPrice">التسعير المرجعي</th>
+                <th data-i18n="invColLast">آخر ظهور</th>
+                <th data-i18n="invColDetails">التفاصيل / المسار</th>
               </tr>
             </thead>
             <tbody id="invBody"></tbody>
@@ -315,8 +374,8 @@
       <section class="panel">
         <div class="panel-head">
           <div>
-            <h2 class="panel-title">الأدوات والوكلاء المكتشفون على الجهاز</h2>
-            <p class="panel-sub">فحص قراءة فقط بدون الوصول لأي مفاتيح أو ملفات اعتماد</p>
+            <h2 class="panel-title" data-i18n="invToolsTitle">الأدوات والوكلاء المكتشفون على الجهاز</h2>
+            <p class="panel-sub" data-i18n="invToolsDesc">فحص قراءة فقط بدون الوصول لأي مفاتيح أو ملفات اعتماد</p>
           </div>
         </div>
         <div id="installedToolsGrid" class="tools-grid"></div>
@@ -325,6 +384,7 @@
   </main>
 
   <div id="tooltip" class="tooltip" role="tooltip"></div>
+  <script src="/i18n.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

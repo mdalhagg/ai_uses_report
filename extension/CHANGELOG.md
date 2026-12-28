@@ -2,6 +2,17 @@
 
 All notable changes to the **AiUsesReport** extension are documented in this file.
 
+## [1.3.0] - 2026-12-29
+
+### Added
+- Full bilingual **Arabic (RTL) & English (LTR)** interface (`static/i18n.js`) with instant `EN / ع` toggle and `aiUsesReport.language` (`auto | ar | en`) setting.
+- **Claude Code** log scanning (`~/.claude/projects/**/*.jsonl`, respecting `CLAUDE_CONFIG_DIR`) with streaming-snapshot deduplication, provider filtering, stacked daily bars, CSV column (`claude_total`), and used-model inventory integration.
+- **Rolling 5-hour & 24-hour burn-rate strip** plus 7-day pace comparison against the previous 7 days.
+- **Per-project / workspace usage breakdown** extracted from Codex `session_meta.payload.cwd`, Claude Code `cwd`, and T3 Code project metadata.
+- **Printable one-page HTML / PDF report export** (`exportHtml` → native Save Dialog in IDE, download in web) honoring active language, period, provider, and metric mode.
+- Upgraded collapsible sidebar (`<details open>`) with 5h rolling burn rate, agent split mini-bars, top models, and top projects; added `rate5h` status bar metric.
+- Automated tests for Claude Code parity, burn rate, projects, bilingual switching, HTML export, and English sidebar rendering.
+
 ## [1.2.2] - 2026-12-29
 
 ### Changed

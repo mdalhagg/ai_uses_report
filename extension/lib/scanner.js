@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * Pure Node.js local LLM token usage scanner for Antigravity, T3 Code, and Codex.
+ * Pure Node.js local LLM token usage scanner for Antigravity, T3 Code, Codex, and Claude Code.
  * Uses built-in `node:sqlite` (Node 22.5+) and `node:zlib.zstdDecompressSync` (Node 22.15+).
  * Zero external dependencies, zero Python required.
  */
@@ -324,9 +324,26 @@ function openSqliteReadOnly(filePath) {
   return new sqliteMod.DatabaseSync(filePath, { readOnly: true, timeout: 2000 });
 }
 
-function loadSessionTitles() {
+function claudeProjectsDir() {
+  const cfg = (process.env.CLAUDE_CONFIG_DIR || "").trim();
+  const base = cfg ? cfg.replace(/^~(?=[/\\]|$)/, () => HOME) : path.join(HOME, ".claude");
+  return path.join(base, "projects");
+}
+
+function projectNameFromCwd(cwd) {
+  if (typeof cwd !== "string") return "";
+  const cleaned = cwd.trim().replace(/[/\\]+$/, "");
+  if (!cleaned) return "";
+  const parts = cleaned.split(/[/\\]+/).filter(Boolean);
+  if (!parts.length) return "";
+  const name = parts[parts.length - 1];
+  return /^[A-Za-z]:$/.test(name) ? "" : name;
+}
+
+function loadSessionMeta() {
   const titles = new Map();
-  if (!hasNativeSqlite() || !fs.existsSync(T3_STATE_DB)) return titles;
+  const projects = new Map();
+  if (!hasNativeSqlite() || !fs.existsSync(T3_STATE_DB)) return { titles, projects };
   let db = null;
   try {
     db = openSqliteReadOnly(T3_STATE_DB);
@@ -334,9 +351,24 @@ function loadSessionTitles() {
     for (const r of db.prepare("SELECT thread_id, title FROM orchestration_v2_projection_threads WHERE title IS NOT NULL").all()) {
       threadTitles.set(String(r.thread_id), String(r.title));
     }
+    const threadProjects = new Map();
+    try {
+      const projNames = new Map();
+      for (const r of db.prepare("SELECT project_id, name FROM orchestration_v2_projection_projects WHERE name IS NOT NULL").all()) {
+        projNames.set(String(r.project_id), String(r.name));
+      }
+      for (const r of db.prepare("SELECT thread_id, project_id FROM orchestration_v2_projection_threads WHERE project_id IS NOT NULL").all()) {
+        const pname = projNames.get(String(r.project_id));
+        if (pname) threadProjects.set(String(r.thread_id), pname);
+      }
+    } catch {
+      // Optional columns/tables
+    }
     for (const r of db.prepare("SELECT thread_id, payload_json FROM orchestration_v2_projection_provider_threads WHERE payload_json IS NOT NULL").all()) {
-      const title = threadTitles.get(String(r.thread_id));
-      if (!title) continue;
+      const tkey = String(r.thread_id);
+      const title = threadTitles.get(tkey);
+      const proj = threadProjects.get(tkey) || "";
+      if (!title && !proj) continue;
       let pl;
       try {
         pl = JSON.parse(String(r.payload_json));
@@ -344,13 +376,19 @@ function loadSessionTitles() {
         continue;
       }
       if (pl.nativeThreadRef && typeof pl.nativeThreadRef.nativeId === "string" && pl.nativeThreadRef.nativeId) {
-        titles.set(pl.nativeThreadRef.nativeId.toLowerCase(), title);
+        const nid = pl.nativeThreadRef.nativeId.toLowerCase();
+        if (title) titles.set(nid, title);
+        if (proj) projects.set(nid, proj);
       }
       for (const field of ["nativeThreadId", "providerThreadId", "externalThreadId", "id"]) {
         const val = pl[field];
         if (typeof val === "string" && val) {
           const m = UUID_RE.exec(val);
-          if (m) titles.set(m[1].toLowerCase(), title);
+          if (m) {
+            const nid = m[1].toLowerCase();
+            if (title) titles.set(nid, title);
+            if (proj) projects.set(nid, proj);
+          }
         }
       }
     }
@@ -359,7 +397,7 @@ function loadSessionTitles() {
   } finally {
     try { db?.close(); } catch {}
   }
-  return titles;
+  return { titles, projects };
 }
 
 // ---- Source discovery ----
@@ -418,12 +456,15 @@ function listSourcesStatus() {
   for (const [label, dir] of [
     ["codex-sessions", path.join(HOME, ".codex", "sessions")],
     ["codex-archived", path.join(HOME, ".codex", "archived_sessions")],
+    ["claude-projects", claudeProjectsDir()],
   ]) {
     let exists = false;
     let files = 0;
     try {
       exists = fs.existsSync(dir);
-      if (exists) files = walkFiles(dir, [".jsonl", ".jsonl.zst"]).length;
+      if (exists) {
+        files = walkFiles(dir, label === "claude-projects" ? [".jsonl"] : [".jsonl", ".jsonl.zst"]).length;
+      }
     } catch {}
     status.push({ label, path: dir, files, available: exists });
   }
@@ -488,7 +529,7 @@ function parseAntigravity(dbPath) {
   }
 }
 
-function scanAntigravity(cutoffDay, cutoffMtimeMs, offsetMin, enumMap) {
+function scanAntigravity(cutoffDay, cutoffMtimeMs, offsetMin, enumMap, projects = new Map()) {
   const records = [], warnings = [], seen = new Set();
   if (!hasNativeSqlite()) return [records, ["بيئة التشغيل الحالية لا تدعم node:sqlite."]];
   for (const [label, dir] of discoverAntigravityDirs()) {
@@ -507,12 +548,14 @@ function scanAntigravity(cutoffDay, cutoffMtimeMs, offsetMin, enumMap) {
         if (Math.max(stat.mtimeMs, wal?.size ? wal.mtimeMs : 0) < cutoffMtimeMs) continue;
         const version = fingerprint(stat) + "/" + (wal ? fingerprint(wal) : "");
         const { events, hint } = cachedFile(dbPath, version, () => parseAntigravity(dbPath));
+        const sid = path.basename(fn, ".db");
+        const project = projects.get(sid.toLowerCase()) || "";
         for (const { ts, ids, enumId, ...usage } of events) {
           const day = dayOfMs(ts, offsetMin);
           if (day < cutoffDay || ids.some((k) => seen.has(k))) continue;
           for (const k of ids) seen.add(k);
           records.push({
-            provider: "antigravity", source: label, session: path.basename(fn, ".db"),
+            provider: "antigravity", source: label, session: sid, project,
             ts_ms: ts, day, hour: hourOfMs(ts, offsetMin), ...usage,
             model: enumMap[enumId] || hint || `ag-enum-${enumId}`,
           });
@@ -563,7 +606,7 @@ function parseCodexFile(filePath) {
     buf = zlib.zstdDecompressSync(buf);
   }
   const events = [];
-  let bad = 0, model = "unknown", session = path.basename(filePath), prev = null;
+  let bad = 0, model = "unknown", session = path.basename(filePath), project = "", prev = null;
   // Decode a line at a time so the cache never retains conversation contents.
   for (let start = 0; start < buf.length;) {
     const newline = buf.indexOf(10, start);
@@ -576,10 +619,15 @@ function parseCodexFile(filePath) {
     if (!obj || typeof obj !== "object" || Array.isArray(obj)) { bad++; continue; }
     const pl = obj.payload;
     if (!pl || typeof pl !== "object") continue;
-    if (obj.type === "session_meta" && typeof pl.id === "string" && pl.id && pl.id !== session) {
-      session = pl.id;
-      model = "unknown";
-      prev = null;
+    if (obj.type === "session_meta") {
+      if (typeof pl.id === "string" && pl.id && pl.id !== session) {
+        session = pl.id;
+        model = "unknown";
+        project = "";
+        prev = null;
+      }
+      const pCwd = projectNameFromCwd(pl.cwd);
+      if (pCwd) project = pCwd;
     } else if (obj.type === "turn_context" && typeof pl.model === "string" && pl.model) {
       model = pl.model;
     } else if (obj.type === "event_msg" && pl.type === "token_count" && pl.info != null) {
@@ -593,7 +641,7 @@ function parseCodexFile(filePath) {
       let delta = prev ? total.map((n, j) => n - prev[j]) : last;
       if (delta.some((x) => x < 0)) delta = last;
       prev = total;
-      if (delta.slice(0, 4).some(Boolean)) events.push({ session, model, ts, total, delta });
+      if (delta.slice(0, 4).some(Boolean)) events.push({ session, model, project, ts, total, delta });
     }
   }
   return { events, bad };
@@ -615,14 +663,14 @@ function scanCodex(cutoffDay, cutoffMtimeMs, offsetMin) {
         }
         const { events, bad } = cachedFile(filePath, fingerprint(stat), () => parseCodexFile(filePath));
         if (bad) warnings.push(`${file} — عدد السطور التالفة التي تم تخطيها ${bad}`);
-        for (const { session, model, ts, total, delta } of events) {
+        for (const { session, model, project, ts, total, delta } of events) {
           const day = dayOfMs(ts, offsetMin);
           const key = session + "|" + ts + "|" + total.join(",");
           if (day < cutoffDay || seen.has(key)) continue;
           seen.add(key);
           const [input, cached, cw, output, reasoning] = delta;
           records.push({
-            provider: "codex", source, session, ts_ms: ts, day, hour: hourOfMs(ts, offsetMin), model,
+            provider: "codex", source, session, project, ts_ms: ts, day, hour: hourOfMs(ts, offsetMin), model,
             uncached: Math.max(0, input - cached - cw), cached, cache_write: cw, output, reasoning,
           });
         }
@@ -632,6 +680,86 @@ function scanCodex(cutoffDay, cutoffMtimeMs, offsetMin) {
     }
   }
   return [records, warnings];
+}
+
+function parseClaudeFile(filePath) {
+  const buf = fs.readFileSync(filePath);
+  const events = [];
+  let bad = 0;
+  const defaultSession = path.basename(filePath, ".jsonl");
+  for (let start = 0; start < buf.length;) {
+    const newline = buf.indexOf(10, start);
+    const end = newline < 0 ? buf.length : newline;
+    const line = buf.toString("utf8", start, end).trim();
+    start = end + 1;
+    if (!line) continue;
+    let obj;
+    try { obj = JSON.parse(line); } catch { bad++; continue; }
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) { bad++; continue; }
+    if (obj.type !== "assistant") continue;
+    const msg = obj.message;
+    if (!msg || typeof msg !== "object" || Array.isArray(msg)) continue;
+    const usage = msg.usage;
+    if (!usage || typeof usage !== "object" || Array.isArray(usage)) continue;
+    const vals = [];
+    let valid = true;
+    for (const field of ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens", "thinking_tokens"]) {
+      const raw = usage[field] == null ? 0 : usage[field];
+      if (!Number.isSafeInteger(raw) || raw < 0) { valid = false; break; }
+      vals.push(raw);
+    }
+    if (!valid) { bad++; continue; }
+    const [inp, cached, cw, output, reasoning] = vals;
+    if (inp + cached + cw + output === 0) continue;
+    const model = msg.model;
+    if (typeof model !== "string" || !model || model === "<synthetic>") continue;
+    const ts = isoToMs(obj.timestamp);
+    if (!ts || ts < 0 || ts > 253402214400000) { bad++; continue; }
+    const session = typeof obj.sessionId === "string" && obj.sessionId ? obj.sessionId : defaultSession;
+    const project = projectNameFromCwd(obj.cwd);
+    const reqId = typeof obj.requestId === "string" ? obj.requestId : "";
+    const msgId = typeof msg.id === "string" ? msg.id : "";
+    const dedupe = (msgId || reqId)
+      ? `id\0${msgId}\0${reqId}`
+      : `sig\0${session}\0${ts}\0${inp}\0${cached}\0${cw}\0${output}`;
+    events.push({ dedupe, session, model, project, ts, uncached: inp, cached, cache_write: cw, output, reasoning });
+  }
+  return { events, bad };
+}
+
+function scanClaude(cutoffDay, cutoffMtimeMs, offsetMin) {
+  const base = claudeProjectsDir();
+  if (!fs.existsSync(base)) return [[], []];
+  const warnings = [];
+  // Keep largest snapshot per message/request ID to handle streaming updates.
+  const best = new Map();
+  for (const filePath of walkFiles(base, [".jsonl"], warnings)) {
+    const file = path.basename(filePath);
+    try {
+      const stat = fs.statSync(filePath);
+      if (stat.mtimeMs < cutoffMtimeMs) continue;
+      const { events, bad } = cachedFile(filePath, fingerprint(stat), () => parseClaudeFile(filePath));
+      if (bad) warnings.push(`${file} — عدد السطور التالفة التي تم تخطيها ${bad}`);
+      for (const { dedupe, session, model, project, ts, uncached, cached, cache_write, output, reasoning } of events) {
+        const day = dayOfMs(ts, offsetMin);
+        if (day < cutoffDay) continue;
+        const tot = uncached + cached + cache_write + output;
+        const prev = best.get(dedupe);
+        if (prev && (prev.tot > tot || (prev.tot === tot && prev.rec.ts_ms >= ts))) continue;
+        best.set(dedupe, {
+          tot,
+          rec: {
+            provider: "claude", source: "claude-projects", session, project,
+            ts_ms: ts, day, hour: hourOfMs(ts, offsetMin), model,
+            uncached, cached, cache_write, output, reasoning,
+          },
+        });
+      }
+    } catch (err) {
+      warnings.push(`تعذرت قراءة ${file} (${err.message})`);
+    }
+  }
+  return [[...best.values()].map((e) => e.rec), warnings];
 }
 
 // ---- Aggregation ----
@@ -723,6 +851,23 @@ function groupBySource(subset, rateCache, rateDoc) {
   return out;
 }
 
+function groupByProject(subset, rateCache, rateDoc) {
+  const groups = new Map();
+  for (const r of subset) {
+    const proj = r.project || "";
+    let arr = groups.get(proj);
+    if (!arr) { arr = []; groups.set(proj, arr); }
+    arr.push(r);
+  }
+  const out = [];
+  for (const [project, rs] of groups.entries()) {
+    const providers = [...new Set(rs.map((x) => x.provider))].sort();
+    out.push({ project, providers, ...aggregateSubset(rs, rateCache, rateDoc) });
+  }
+  out.sort((a, b) => b.total_all - a.total_all);
+  return out;
+}
+
 function groupSessions(subset, rateCache, rateDoc, titles, limit) {
   const groups = new Map();
   for (const r of subset) {
@@ -736,11 +881,13 @@ function groupSessions(subset, rateCache, rateDoc, titles, limit) {
     const { provider, source, session: sid } = rs[0];
     const days = [...new Set(rs.map((x) => x.day))].sort();
     const models = [...new Set(rs.map((x) => x.model))].sort();
+    const project = rs.find((x) => x.project)?.project || "";
     out.push({
       provider,
       source,
       session: sid.slice(0, 8),
       session_full: sid,
+      project,
       title: titles.get(sid.toLowerCase()) || "",
       days,
       models,
@@ -754,29 +901,35 @@ function groupSessions(subset, rateCache, rateDoc, titles, limit) {
 function collectReport({ days = 30, provider = "all", tzOffset = null, summaryOnly = false } = {}) {
   const t0 = Date.now();
   const daysWindow = Math.max(1, Math.min(365, Math.floor(Number(days || 30))));
-  const safeProvider = ["all", "antigravity", "codex"].includes(provider) ? provider : "all";
+  const safeProvider = ["all", "antigravity", "codex", "claude"].includes(provider) ? provider : "all";
   const offsetMin = getTzOffsetMinutes(tzOffset);
   const nowMs = Date.now();
   const todayStr = dayOfMs(nowMs, offsetMin);
   const yestStr = addDaysStr(todayStr, -1);
 
-  const scanDays = Math.max(7, daysWindow);
+  // Always scan at least 14 days so 7d vs prior-7d delta is accurate
+  const scanDays = Math.max(14, daysWindow);
   const cutoffDay = addDaysStr(todayStr, -(scanDays - 1));
   const cutoffMtimeMs = dayStartEpochMs(addDaysStr(cutoffDay, -1), offsetMin);
 
   const enumMap = loadEnumMap();
   const warnings = [], rateSources = [];
   const rateDoc = loadRates(rateSources, warnings);
-  const titles = summaryOnly ? null : loadSessionTitles();
+  const { titles, projects: agProjects } = summaryOnly ? { titles: null, projects: new Map() } : loadSessionMeta();
 
   const records = [];
   if (safeProvider === "all" || safeProvider === "antigravity") {
-    const [r, w] = scanAntigravity(cutoffDay, cutoffMtimeMs, offsetMin, enumMap);
+    const [r, w] = scanAntigravity(cutoffDay, cutoffMtimeMs, offsetMin, enumMap, agProjects);
     for (const record of r) records.push(record);
     warnings.push(...w);
   }
   if (safeProvider === "all" || safeProvider === "codex") {
     const [r, w] = scanCodex(cutoffDay, cutoffMtimeMs, offsetMin);
+    for (const record of r) records.push(record);
+    warnings.push(...w);
+  }
+  if (safeProvider === "all" || safeProvider === "claude") {
+    const [r, w] = scanClaude(cutoffDay, cutoffMtimeMs, offsetMin);
     for (const record of r) records.push(record);
     warnings.push(...w);
   }
@@ -786,6 +939,10 @@ function collectReport({ days = 30, provider = "all", tzOffset = null, summaryOn
   for (let i = 6; i >= 0; i--) weekDays.push(addDaysStr(todayStr, -i));
   const weekSet = new Set(weekDays);
 
+  const prevWeekDays = [];
+  for (let i = 13; i >= 7; i--) prevWeekDays.push(addDaysStr(todayStr, -i));
+  const prevWeekSet = new Set(prevWeekDays);
+
   const windowDays = [];
   for (let i = daysWindow - 1; i >= 0; i--) windowDays.push(addDaysStr(todayStr, -i));
   const windowSet = new Set(windowDays);
@@ -793,7 +950,31 @@ function collectReport({ days = 30, provider = "all", tzOffset = null, summaryOn
   const todayRecs = records.filter((r) => r.day === todayStr);
   const yestRecs = records.filter((r) => r.day === yestStr);
   const weekRecs = records.filter((r) => weekSet.has(r.day));
+  const prevWeekRecs = records.filter((r) => prevWeekSet.has(r.day));
   const winRecs = records.filter((r) => windowSet.has(r.day));
+
+  function burnBucket(hours) {
+    const lo = nowMs - hours * 3600 * 1000;
+    const sub = records.filter((r) => r.ts_ms >= lo && r.ts_ms <= nowMs);
+    const a = aggregateSubset(sub, rateCache, rateDoc);
+    a.hours = hours;
+    a.rate_per_hour_total = Math.round((a.total_all / hours) * 10) / 10;
+    a.rate_per_hour_fresh = Math.round((a.fresh_io / hours) * 10) / 10;
+    return a;
+  }
+
+  const burn_rate = { last_5h: burnBucket(5), last_24h: burnBucket(24) };
+  const previous_periods = { week: aggregateSubset(prevWeekRecs, rateCache, rateDoc) };
+  const providers_week = {};
+  for (const pv of ["antigravity", "codex", "claude"]) {
+    const a = aggregateSubset(weekRecs.filter((r) => r.provider === pv), rateCache, rateDoc);
+    providers_week[pv] = {
+      total_all: a.total_all,
+      fresh_io: a.fresh_io,
+      calls: a.calls,
+      cost_usd: a.cost_usd,
+    };
+  }
 
   const periods = {
     today: aggregateSubset(todayRecs, rateCache, rateDoc),
@@ -802,9 +983,12 @@ function collectReport({ days = 30, provider = "all", tzOffset = null, summaryOn
   };
   if (summaryOnly) {
     const top = groupByModel(weekRecs, rateCache, rateDoc).slice(0, 5);
+    const topProjects = groupByProject(weekRecs, rateCache, rateDoc).slice(0, 5);
     return {
       generated_at: formatNowStr(nowMs, offsetMin), tz_label: fmtTzLabel(offsetMin),
-      today: todayStr, yesterday: yestStr, warnings, periods, top_models_week: top,
+      today: todayStr, yesterday: yestStr, warnings,
+      burn_rate, previous_periods, providers_week,
+      periods, top_models_week: top, top_projects_week: topProjects,
       scan_ms: Date.now() - t0,
     };
   }
@@ -815,6 +999,7 @@ function collectReport({ days = 30, provider = "all", tzOffset = null, summaryOn
     const a = aggregateSubset(sub, rateCache, rateDoc);
     const agA = aggregateSubset(sub.filter((r) => r.provider === "antigravity"), rateCache, rateDoc);
     const cxA = aggregateSubset(sub.filter((r) => r.provider === "codex"), rateCache, rateDoc);
+    const clA = aggregateSubset(sub.filter((r) => r.provider === "claude"), rateCache, rateDoc);
     return {
       day: d,
       wd: weekdayOfDayStr(d),
@@ -823,6 +1008,8 @@ function collectReport({ days = 30, provider = "all", tzOffset = null, summaryOn
       ag_fresh: agA.fresh_io,
       cx_total: cxA.total_all,
       cx_fresh: cxA.fresh_io,
+      cl_total: clA.total_all,
+      cl_fresh: clA.fresh_io,
     };
   });
 
@@ -856,6 +1043,9 @@ function collectReport({ days = 30, provider = "all", tzOffset = null, summaryOn
     warnings,
     rate_sources: rateSources,
     sources_status: listSourcesStatus(),
+    burn_rate,
+    previous_periods,
+    providers_week,
     periods,
     daily,
     hourly,
@@ -870,6 +1060,12 @@ function collectReport({ days = 30, provider = "all", tzOffset = null, summaryOn
       yesterday: groupBySource(yestRecs, rateCache, rateDoc),
       week: groupBySource(weekRecs, rateCache, rateDoc),
       window: groupBySource(winRecs, rateCache, rateDoc),
+    },
+    projects: {
+      today: groupByProject(todayRecs, rateCache, rateDoc),
+      yesterday: groupByProject(yestRecs, rateCache, rateDoc),
+      week: groupByProject(weekRecs, rateCache, rateDoc),
+      window: groupByProject(winRecs, rateCache, rateDoc),
     },
     sessions: {
       today: groupSessions(todayRecs, rateCache, rateDoc, titles),
@@ -896,7 +1092,7 @@ function exportCsvBuffer({ days = 30, provider = "all", tzOffset = null, period 
     lines.push([
       d.day, d.wd, d.calls, d.sessions, d.uncached, d.cached,
       d.cache_write, d.output, d.reasoning, d.total_all, d.fresh_io,
-      d.cache_hit_pct, d.ag_total, d.cx_total, d.cost_usd, d.savings_usd,
+      d.cache_hit_pct, d.ag_total, d.cx_total, d.cl_total, d.cost_usd, d.savings_usd,
       d.unpriced_calls, status, stats.warnings.length,
     ].join(","));
   }

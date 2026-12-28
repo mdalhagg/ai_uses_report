@@ -33,7 +33,7 @@ def main() -> int:
 
     p_stats = sub.add_parser("stats")
     p_stats.add_argument("--days", type=int, default=7)
-    p_stats.add_argument("--provider", choices=["all", "antigravity", "codex"], default="all")
+    p_stats.add_argument("--provider", choices=["all", "antigravity", "codex", "claude"], default="all")
     p_stats.add_argument("--tz", type=float, default=None)
 
     p_models = sub.add_parser("models")
@@ -41,7 +41,7 @@ def main() -> int:
 
     p_csv = sub.add_parser("csv")
     p_csv.add_argument("--days", type=int, default=30)
-    p_csv.add_argument("--provider", choices=["all", "antigravity", "codex"], default="all")
+    p_csv.add_argument("--provider", choices=["all", "antigravity", "codex", "claude"], default="all")
     p_csv.add_argument("--tz", type=float, default=None)
     p_csv.add_argument("--period", choices=tuple(PERIOD_DAYS))
 
@@ -70,12 +70,16 @@ def main() -> int:
                 "yesterday": data["yesterday"],
                 "scan_ms": data["scan_ms"],
                 "warnings": data["warnings"],
+                "burn_rate": data["burn_rate"],
+                "previous_periods": data["previous_periods"],
+                "providers_week": data["providers_week"],
                 "periods": {
                     "today": data["periods"]["today"],
                     "yesterday": data["periods"]["yesterday"],
                     "week": data["periods"]["week"],
                 },
                 "top_models_week": data["models"]["week"][:5],
+                "top_projects_week": data["projects"]["week"][:5],
             }
             sys.stdout.write(json.dumps(compact, ensure_ascii=False))
         return 0

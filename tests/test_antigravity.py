@@ -92,7 +92,7 @@ class AntigravityTest(unittest.TestCase):
         records = scan(0)
         self.assertEqual(len(records), 2)
         self.assertEqual(records[0], {
-            "provider": "antigravity", "source": "antigravity-desktop", "session": "main",
+            "provider": "antigravity", "source": "antigravity-desktop", "session": "main", "project": "",
             "ts_ms": int(self.when.timestamp()) * 1000 + 321, "day": self.when.date().isoformat(),
             "hour": 23, "model": "mapped-model", "uncached": 150, "cached": 300,
             "cache_write": 7, "output": 40, "reasoning": 12,

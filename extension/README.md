@@ -1,6 +1,6 @@
 # AiUsesReport
 
-Track **Codex and Antigravity token usage** in VS Code or Antigravity IDE. Click the status bar to see which models and sessions account for your usage, compare fresh tokens with cache reads, and export daily totals. The dashboard is in **Arabic**, with a right-to-left layout and light and dark themes.
+Track **Antigravity, Codex, and Claude Code token usage** in VS Code or Antigravity IDE. Click the status bar to inspect rolling 5h/24h burn rates, project breakdowns, models, and sessions; compare fresh tokens with cache reads; and export daily CSV or printable one-page HTML/PDF reports. The dashboard and sidebar support **both English (LTR) and Arabic (RTL)** with light and dark themes.
 
 [Privacy](https://github.com/mdalhagg/ai_uses_report/blob/main/extension/PRIVACY.md) · [Changelog](https://github.com/mdalhagg/ai_uses_report/blob/main/extension/CHANGELOG.md) · [Report an issue](https://github.com/mdalhagg/ai_uses_report/issues)
 
@@ -8,9 +8,11 @@ Track **Codex and Antigravity token usage** in VS Code or Antigravity IDE. Click
 
 تعرض الإضافة استهلاك اليوم في شريط الحالة. انقر على الرقم لفتح التقرير، أو اختر أيقونة **AiUsesReport** من الشريط الجانبي للوصول إلى الملخص والجرد والتصدير.
 
+![English token usage dashboard with sample data](https://raw.githubusercontent.com/mdalhagg/ai_uses_report/main/docs/screenshots/usage-en.png)
+
 ![Arabic token usage dashboard with sample data](https://raw.githubusercontent.com/mdalhagg/ai_uses_report/main/docs/screenshots/usage.png)
 
-*تستخدم الصورتان بيانات تجريبية. Both screenshots use sample data.*
+*تستخدم الصور بيانات تجريبية. All screenshots use sample data.*
 
 ### كيف تعرف أيّ جلسة استهلكت أكثر؟
 
@@ -41,7 +43,8 @@ The extension runs in the editor's Node.js runtime with built-in SQLite. Older r
 
 | Setting | Default | What it controls |
 | --- | --- | --- |
-| `aiUsesReport.statusBarMetric` | `total` | Show total tokens, fresh usage (`fresh`), estimated cost (`cost`) or request count (`calls`). |
+| `aiUsesReport.language` | `auto` | Display language: `auto` (follow editor), `en` (English LTR), or `ar` (Arabic RTL). |
+| `aiUsesReport.statusBarMetric` | `total` | Show total tokens, fresh usage (`fresh`), estimated cost (`cost`), request count (`calls`), or rolling 5h burn (`rate5h`). |
 | `aiUsesReport.refreshIntervalSeconds` | `120` | Refresh the status bar and sidebar summary. Set to `0` to disable periodic refresh. |
 | `aiUsesReport.defaultDays` | `30` | Default CSV period for the sidebar and Command Palette. The dashboard exports its selected period. |
 | `aiUsesReport.timezoneOffsetHours` | `null` | Use the system offset or set a UTC offset in hours. |

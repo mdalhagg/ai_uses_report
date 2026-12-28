@@ -35,9 +35,11 @@
     if (msg.type === "themeChanged") {
       const dark = msg.theme === "dark";
       document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
-      const btn = document.getElementById("themeBtn");
-      if (btn) btn.textContent = dark ? "الوضع الفاتح" : "الوضع الداكن";
       if (typeof window.__AIUSES_RENDER_ALL__ === "function") window.__AIUSES_RENDER_ALL__();
+      return;
+    }
+    if (msg.type === "langChanged" && typeof window.__AIUSES_SET_LANG__ === "function") {
+      window.__AIUSES_SET_LANG__(msg.lang === "en" ? "en" : "ar", false);
       return;
     }
     if (msg.type === "forceRefresh") {
@@ -64,9 +66,12 @@
     throw new Error("Unsupported fetch URL: " + urlStr);
   };
 
-  // Native VS Code clipboard support
+  // Native VS Code clipboard & HTML report save support
   window.__AIUSES_COPY__ = async (text) => {
     await callHost("copyText", { text: String(text || "") });
+  };
+  window.__AIUSES_EXPORT_HTML__ = async (html, filename) => {
+    await callHost("exportHtml", { html: String(html || ""), filename: String(filename || "ai-usage-report.html") });
   };
 
   // Route CSV export anchor clicks to native VS Code Save Dialog

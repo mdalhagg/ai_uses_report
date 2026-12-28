@@ -150,6 +150,42 @@ test("the status bar and sidebar distinguish missing and partial prices and surf
   assert.doesNotMatch(box.innerHTML, /\$0\.00/);
 });
 
+test("sidebar supports English mode, 5h burn rate, agent split, and projects", async (t) => {
+  const { bar, commands } = loadHost(t);
+  assert.ok(bar);
+  assert.ok(commands);
+  let receive;
+  const el = () => ({ addEventListener() {}, textContent: "", innerHTML: "" });
+  const box = el();
+  const root = { lang: "ar", dir: "rtl" };
+  vm.runInNewContext(source("media/sidebar.js"), {
+    acquireVsCodeApi: () => ({ postMessage() {} }),
+    window: { addEventListener(_type, fn) { receive = fn; } },
+    document: { documentElement: root, getElementById: (id) => (id === "content" ? box : el()) },
+  });
+  receive({
+    data: {
+      type: "summary",
+      lang: "en",
+      summary: {
+        ...summary,
+        today: "2026-12-28",
+        scan_ms: 42,
+        burn_rate: { last_5h: { total_all: 1500, rate_per_hour_total: 300 } },
+        providers_week: { claude: { total_all: 1000 }, codex: { total_all: 500 } },
+        top_models_week: [{ model: "claude-sonnet-4-6", total_all: 1000 }],
+        top_projects_week: [{ project: "my-repo", total_all: 1500 }],
+      },
+    },
+  });
+  assert.equal(root.lang, "en");
+  assert.equal(root.dir, "ltr");
+  assert.match(box.innerHTML, /Last 5 hours/);
+  assert.match(box.innerHTML, /Claude Code/);
+  assert.match(box.innerHTML, /my-repo/);
+  assert.match(box.innerHTML, /Unavailable/);
+});
+
 for (const python of [false, true]) {
   test(`CSV forwards the selected period and preserves custom day counts (${python ? "Python" : "Node"})`, async (t) => {
     const { send, files } = loadHost(t, { python });
