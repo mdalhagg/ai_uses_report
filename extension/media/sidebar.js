@@ -1,0 +1,78 @@
+(() => {
+  "use strict";
+
+  const vscode = acquireVsCodeApi();
+
+  function fmtTok(n) {
+    const v = Number(n || 0);
+    if (v >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
+    if (v >= 1e6) return `${(v / 1e6).toFixed(v >= 100e6 ? 1 : 2)}M`;
+    if (v >= 1e3) return `${(v / 1e3).toFixed(v >= 100e3 ? 0 : 1)}K`;
+    return String(Math.round(v));
+  }
+  function fmtUsd(v) {
+    return `$${Number(v || 0).toFixed(2)}`;
+  }
+  function esc(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  }
+
+  function render(summary, errorMsg) {
+    const box = document.getElementById("content");
+    if (errorMsg) {
+      box.innerHTML = `<div class="card"><div class="err">${esc(errorMsg)}</div></div>`;
+      return;
+    }
+    if (!summary) return;
+    const t = summary.periods.today;
+    const y = summary.periods.yesterday;
+    const w = summary.periods.week;
+    const top = summary.top_models_week || [];
+
+    const modelsHtml = top.length
+      ? top
+          .map(
+            (m) =>
+              `<div class="m-row"><span class="m-name">${esc(m.model)}</span><span class="num">${fmtTok(m.total_all)}</span></div>`
+          )
+          .join("")
+      : `<div class="lbl">لا يوجد نشاط خلال 7 أيام.</div>`;
+
+    box.innerHTML = `
+      <div class="card">
+        <div class="lbl">اليوم (${esc(summary.today)})</div>
+        <span class="big num">${fmtTok(t.total_all)}</span>
+        <div class="row"><span>جديد + إخراج</span><span class="num">${fmtTok(t.fresh_io)}</span></div>
+        <div class="row"><span>الطلبات / التكلفة*</span><span class="num">${t.calls} · ${fmtUsd(t.cost_usd)}</span></div>
+      </div>
+      <div class="card">
+        <div class="row"><span>أمس</span><span class="num">${fmtTok(y.total_all)} (${y.calls})</span></div>
+        <div class="row"><span>آخر 7 أيام</span><span class="num">${fmtTok(w.total_all)}</span></div>
+        <div class="row"><span>كفاءة الكاش (7 أيام)</span><span class="num">${w.cache_hit_pct.toFixed(1)}%</span></div>
+        <div class="row"><span>تكلفة مرجعية* (7 أيام)</span><span class="num">${fmtUsd(w.cost_usd)}</span></div>
+      </div>
+      <div class="card">
+        <div class="lbl">أكثر النماذج استخداماً (7 أيام)</div>
+        <div class="models">${modelsHtml}</div>
+      </div>
+      <div class="meta">آخر فحص <span class="num">${esc(summary.generated_at.slice(11, 16))}</span> · <span class="num">${summary.scan_ms}ms</span></div>
+    `;
+  }
+
+  window.addEventListener("message", (event) => {
+    const msg = event.data;
+    if (msg && msg.type === "summary") {
+      render(msg.summary, msg.error);
+    }
+  });
+
+  document.getElementById("openDashBtn").addEventListener("click", () => vscode.postMessage({ type: "openDashboard" }));
+  document.getElementById("openModelsBtn").addEventListener("click", () => vscode.postMessage({ type: "openModels" }));
+  document.getElementById("refreshBtn").addEventListener("click", () => vscode.postMessage({ type: "refresh" }));
+  document.getElementById("exportBtn").addEventListener("click", () => vscode.postMessage({ type: "exportCsv" }));
+
+  vscode.postMessage({ type: "ready" });
+})();

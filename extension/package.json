@@ -1,0 +1,146 @@
+{
+  "name": "ai-uses-report",
+  "displayName": "AiUsesReport — تقرير استهلاك التوكنز والنماذج",
+  "description": "مراقبة محلية حية لمعدل استهلاك التوكنز (اليوم، أمس، 7/30/90 يوم) وجرد جميع نماذج الذكاء الاصطناعي على الجهاز لـ Antigravity و T3 Code و Codex و Ollama و LM Studio.",
+  "version": "1.1.0",
+  "publisher": "mohammed-local",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mdalhagg/ai_uses_report.git"
+  },
+  "icon": "media/icon.png",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "keywords": [
+    "tokens",
+    "usage",
+    "ai",
+    "antigravity",
+    "codex",
+    "ollama",
+    "arabic"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "aiUsesReport",
+          "title": "AiUsesReport",
+          "icon": "media/activity-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "aiUsesReport": [
+        {
+          "type": "webview",
+          "id": "aiUsesReport.sidebar",
+          "name": "ملخص الاستهلاك"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "aiUsesReport.openDashboard",
+        "title": "فتح لوحة استهلاك التوكنز",
+        "category": "AiUsesReport",
+        "icon": "$(graph)"
+      },
+      {
+        "command": "aiUsesReport.openModels",
+        "title": "عرض جميع نماذج الذكاء الاصطناعي",
+        "category": "AiUsesReport",
+        "icon": "$(layers)"
+      },
+      {
+        "command": "aiUsesReport.refresh",
+        "title": "تحديث الإحصائيات الآن",
+        "category": "AiUsesReport",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "aiUsesReport.exportCsv",
+        "title": "تصدير التقرير بصيغة CSV",
+        "category": "AiUsesReport",
+        "icon": "$(cloud-download)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "aiUsesReport.refresh",
+          "when": "view == aiUsesReport.sidebar",
+          "group": "navigation@1"
+        },
+        {
+          "command": "aiUsesReport.openDashboard",
+          "when": "view == aiUsesReport.sidebar",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "AiUsesReport",
+      "properties": {
+        "aiUsesReport.pythonPath": {
+          "type": "string",
+          "default": "",
+          "description": "اختياري: مسار Python فقط للمحررات القديمة التي لا تدعم node:sqlite المدمجة (غير مطلوب في VS Code / Antigravity IDE الحديثين)."
+        },
+        "aiUsesReport.refreshIntervalSeconds": {
+          "type": "number",
+          "default": 120,
+          "minimum": 0,
+          "maximum": 3600,
+          "description": "فاصل التحديث التلقائي لشريط الحالة والشريط الجانبي بالثواني (0 لإيقافه)."
+        },
+        "aiUsesReport.statusBarMetric": {
+          "type": "string",
+          "enum": [
+            "total",
+            "fresh",
+            "cost",
+            "calls"
+          ],
+          "enumDescriptions": [
+            "إجمالي التوكنز اليوم (شامل الكاش)",
+            "إدخال جديد + إخراج اليوم",
+            "التكلفة المرجعية اليوم ($)",
+            "عدد الطلبات اليوم"
+          ],
+          "default": "total",
+          "description": "المقياس المعروض في شريط الحالة السفلي."
+        },
+        "aiUsesReport.defaultDays": {
+          "type": "number",
+          "enum": [
+            7,
+            14,
+            30,
+            90
+          ],
+          "default": 30,
+          "description": "النافذة الزمنية الافتراضية عند تصدير CSV."
+        },
+        "aiUsesReport.timezoneOffsetHours": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null,
+          "description": "فرق التوقيت عن UTC بالساعات (مثلاً 3 لتوقيت UTC+03:00)، أو null لاستخدام توقيت النظام."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,63 @@
+name: Release VSIX
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build VSIX package
+        run: python3 extension/build_vsix.py
+
+      - name: Verify package
+        run: |
+          ls -lh extension/dist/*.vsix
+          python3 -c "import glob, zipfile; p=glob.glob('extension/dist/*.vsix')[0]; z=zipfile.ZipFile(p); assert z.testzip() is None, 'corrupt vsix'; print('Verified:', p)"
+
+      - name: Create or update GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VSIX=$(ls extension/dist/*.vsix | head -n 1)
+          VSIX_NAME=$(basename "$VSIX")
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$VSIX" --clobber
+          else
+            cat > /tmp/release-notes.md <<EOF
+          ## AiUsesReport — VS Code & Antigravity IDE Extension
+
+          - **لا يحتاج Python**: يعمل مباشرةً باستخدام محرك \`Node.js\` + \`node:sqlite\` + \`zstd\` المدمج داخل VS Code (\`Node 24\`) و Antigravity IDE (\`Node 22.21+\`).
+          - **مراقبة حية لاستهلاك التوكنز**: اليوم، أمس، 7 / 30 / 90 يوم، ساعات الذروة، خريطة النشاط، التكلفة المرجعية، وتصدير CSV.
+          - **جرد جميع نماذج الجهاز**: الأوزان المحلية على القرص (Ollama، LM Studio، HuggingFace، مجلدات الأوزان)، النماذج المُستخدَمة في السجلات، وكتالوجات الأدوات.
+          - **واجهة عربية RTL كاملة** مع وضع فاتح/داكن، شريط حالة حي، وشريط جانبي في Activity Bar.
+
+          ### التثبيت
+          \`\`\`powershell
+          # VS Code
+          code --install-extension "${VSIX_NAME}" --force
+
+          # Antigravity IDE
+          antigravity-ide --install-extension "${VSIX_NAME}" --force
+          \`\`\`
+          EOF
+            gh release create "$TAG" "$VSIX" \
+              --title "AiUsesReport $TAG" \
+              --notes-file /tmp/release-notes.md
+          fi
