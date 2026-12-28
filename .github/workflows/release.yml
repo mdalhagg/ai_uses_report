@@ -62,3 +62,76 @@ jobs:
             gh release create "$TAG" "$VSIX" --verify-tag \
               --title "AiUsesReport $TAG" --notes-file extension/RELEASE.md
           fi
+
+  publish-vscode-marketplace:
+    needs: [test, release]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-vsix
+          path: dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Publish to VS Code Marketplace
+        env:
+          VSCE_OIDC: ${{ vars.VSCE_OIDC }}
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          VSIX="dist/ai-uses-report-${TAG#v}.vsix"
+          test -f "$VSIX"
+          if [ "$VSCE_OIDC" = "true" ]; then
+            echo "Publishing $VSIX to VS Code Marketplace using OIDC..."
+            npx --yes @vscode/vsce publish --oidc --packagePath "$VSIX"
+            echo "### VS Code Marketplace: published $TAG via OIDC" >> "$GITHUB_STEP_SUMMARY"
+          elif [ -n "$VSCE_PAT" ]; then
+            echo "Publishing $VSIX to VS Code Marketplace using VSCE_PAT..."
+            npx --yes @vscode/vsce publish --packagePath "$VSIX"
+            echo "### VS Code Marketplace: published $TAG via VSCE_PAT" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Skipping VS Code Marketplace publish (set repository variable VSCE_OIDC=true or secret VSCE_PAT)."
+            echo "### VS Code Marketplace: skipped — set variable \`VSCE_OIDC=true\` (recommended) or secret \`VSCE_PAT\`. See \`extension/PUBLISHING.md\`." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  publish-open-vsx:
+    needs: [test, release]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-vsix
+          path: dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Publish to Open VSX (Antigravity IDE)
+        env:
+          OVSX_OIDC: ${{ vars.OVSX_OIDC }}
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          VSIX="dist/ai-uses-report-${TAG#v}.vsix"
+          test -f "$VSIX"
+          if [ "$OVSX_OIDC" = "true" ]; then
+            echo "Publishing $VSIX to Open VSX using OIDC..."
+            # Open VSX ignores OIDC if OVSX_PAT is present in env
+            env -u OVSX_PAT npx --yes ovsx publish "$VSIX"
+            echo "### Open VSX: published $TAG via OIDC" >> "$GITHUB_STEP_SUMMARY"
+          elif [ -n "$OVSX_PAT" ]; then
+            echo "Publishing $VSIX to Open VSX using OVSX_PAT..."
+            npx --yes ovsx publish "$VSIX"
+            echo "### Open VSX: published $TAG via OVSX_PAT" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Skipping Open VSX publish (set repository variable OVSX_OIDC=true after initial publish, or secret OVSX_PAT)."
+            echo "### Open VSX: skipped — set secret \`OVSX_PAT\` for initial publish, or variable \`OVSX_OIDC=true\` afterwards. See \`extension/PUBLISHING.md\`." >> "$GITHUB_STEP_SUMMARY"
+          fi

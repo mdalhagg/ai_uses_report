@@ -38,9 +38,10 @@ def verify():
         if archive.testzip() or json.loads(archive.read("extension/package.json")) != pkg:
             raise ValueError("Invalid archive or package metadata")
         identity = ElementTree.fromstring(archive.read("extension.vsixmanifest")).find(".//{*}Identity")
-        if identity.get("Version") != version:
-            raise ValueError("Manifest version mismatch")
-        for name in ("static/app.js", "static/index.html", "static/styles.css", "backend/bridge.py",
+        if identity.get("Version") != version or identity.get("Publisher") != pkg["publisher"]:
+            raise ValueError("Manifest version or publisher mismatch")
+        for name in ("CHANGELOG.md", "PRIVACY.md", "README.md", "LICENSE",
+                     "static/app.js", "static/index.html", "static/styles.css", "backend/bridge.py",
                      "backend/rates.json", "backend/report-schema.json", "lib/scan-worker.js",
                      "media/vscode-bridge.js", "media/sidebar.js", "extension.js"):
             archive.getinfo("extension/" + name)

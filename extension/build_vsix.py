@@ -83,6 +83,13 @@ def build_vsix_manifest(pkg: dict) -> str:
     cats = ",".join(pkg.get("categories", ["Other"]))
     tags = ",".join(pkg.get("keywords", []))
 
+    repo_url = esc((pkg.get("repository") or {}).get("url", ""))
+    homepage = esc(pkg.get("homepage", ""))
+    bugs_url = esc((pkg.get("bugs") or {}).get("url", ""))
+    banner = pkg.get("galleryBanner") or {}
+    brand_color = esc(banner.get("color", "#0e1726"))
+    brand_theme = esc(banner.get("theme", "dark"))
+
     return f"""<?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
@@ -97,6 +104,12 @@ def build_vsix_manifest(pkg: dict) -> str:
       <Property Id="Microsoft.VisualStudio.Code.ExtensionDependencies" Value="" />
       <Property Id="Microsoft.VisualStudio.Code.ExtensionPack" Value="" />
       <Property Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="ui,workspace" />
+      <Property Id="Microsoft.VisualStudio.Services.Links.Source" Value="{repo_url}" />
+      <Property Id="Microsoft.VisualStudio.Services.Links.Repository" Value="{repo_url}" />
+      <Property Id="Microsoft.VisualStudio.Services.Links.Support" Value="{bugs_url}" />
+      <Property Id="Microsoft.VisualStudio.Services.Links.Getstarted" Value="{homepage}" />
+      <Property Id="Microsoft.VisualStudio.Services.Branding.Color" Value="{brand_color}" />
+      <Property Id="Microsoft.VisualStudio.Services.Branding.Theme" Value="{brand_theme}" />
     </Properties>
     <Icon>extension/media/icon.png</Icon>
     <License>extension/LICENSE</License>
@@ -108,6 +121,7 @@ def build_vsix_manifest(pkg: dict) -> str:
   <Assets>
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true" />
     <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true" />
+    <Asset Type="Microsoft.VisualStudio.Services.Content.Changelog" Path="extension/CHANGELOG.md" Addressable="true" />
     <Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE" Addressable="true" />
     <Asset Type="Microsoft.VisualStudio.Services.Icons.Default" Path="extension/media/icon.png" Addressable="true" />
   </Assets>
@@ -142,6 +156,8 @@ def main() -> int:
         (EXT_DIR / "package.json", "extension/package.json"),
         (EXT_DIR / "extension.js", "extension/extension.js"),
         (EXT_DIR / "README.md", "extension/README.md"),
+        (EXT_DIR / "CHANGELOG.md", "extension/CHANGELOG.md"),
+        (EXT_DIR / "PRIVACY.md", "extension/PRIVACY.md"),
         (EXT_DIR / "LICENSE", "extension/LICENSE"),
     ]
     for f in sorted((EXT_DIR / "media").iterdir()):

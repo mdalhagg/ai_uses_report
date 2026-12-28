@@ -1,42 +1,54 @@
-# AiUsesReport — إضافة VS Code و Antigravity IDE
+# AiUsesReport
 
-إضافة محلية بدون أي خادم مفتوح أو مكتبات خارجية، تعرض معدل استهلاك التوكنز والتكلفة المرجعية وجرد نماذج الذكاء الاصطناعي المكتشفة على جهازك مباشرة داخل المحرر.
+Track **Codex and Antigravity token usage** in VS Code or Antigravity IDE. Click the status bar to see which models and sessions account for your usage, compare fresh tokens with cache reads, and export daily totals. The dashboard is in **Arabic**, with a right-to-left layout and light and dark themes.
 
-## المميزات
-- **شريط الحالة السفلي:** يعرض استهلاك اليوم حياً مع تلميح (اليوم، أمس، 7 أيام، الكاش، التكلفة المرجعية).
-- **شريط جانبي (Activity Bar):** ملخص سريع + أزرار فتح التقرير الكامل، عرض جميع النماذج، التحديث، وتصدير CSV.
-- **لوحة كاملة داخل المحرر (WebviewPanel):** نفس واجهة AiUsesReport العربية RTL (اليوم / أمس / 7 / 30 / 90 يوم، مخطط يومي، ساعات الذروة، خريطة النشاط، النماذج، أعلى الجلسات مع البحث، وجرد جميع نماذج الجهاز).
-- **أمان محلي بالكامل:** تتواصل اللوحة عبر `postMessage` مع مضيف الإضافة دون فتح منفذ HTTP. يشغّل المحرر فحص Node.js في عامل خلفي ويتشارك طلبات الفحص المتطابقة.
+[Privacy](https://github.com/mdalhagg/ai_uses_report/blob/main/extension/PRIVACY.md) · [Changelog](https://github.com/mdalhagg/ai_uses_report/blob/main/extension/CHANGELOG.md) · [Report an issue](https://github.com/mdalhagg/ai_uses_report/issues)
 
-## التثبيت
-حمّل ملف `ai-uses-report-1.2.0.vsix` من [GitHub Releases](https://github.com/mdalhagg/ai_uses_report/releases) ثم ثبّته:
+## راقب استهلاكك داخل المحرّر
 
-### في VS Code:
-```powershell
-code --install-extension "ai-uses-report-1.2.0.vsix"
-```
+تعرض الإضافة استهلاك اليوم في شريط الحالة. انقر على الرقم لفتح التقرير، أو اختر أيقونة **AiUsesReport** من الشريط الجانبي للوصول إلى الملخص والجرد والتصدير.
 
-### في Antigravity IDE:
-```powershell
-antigravity-ide --install-extension "ai-uses-report-1.2.0.vsix"
-```
+![Arabic token usage dashboard with sample data](https://raw.githubusercontent.com/mdalhagg/ai_uses_report/main/docs/screenshots/usage.png)
 
-*(يمكن أيضاً التثبيت يدوياً من `Extensions` ← `...` ← `Install from VSIX...`.)*
+*تستخدم الصورتان بيانات تجريبية. Both screenshots use sample data.*
 
-## إعادة البناء (`.vsix`)
-```powershell
-python -X utf8 extension\build_vsix.py
-```
+### كيف تعرف أيّ جلسة استهلكت أكثر؟
 
-## الإعدادات المتاحة
-- `aiUsesReport.pythonPath` — اختياري تماماً؛ لا يُستخدم إلا إذا كان المحرر قديماً بدون دعم `node:sqlite`.
-- `aiUsesReport.refreshIntervalSeconds` — فاصل التحديث التلقائي بالثواني (`120` افتراضياً، `0` لإيقافه).
-- `aiUsesReport.statusBarMetric` — `total` | `fresh` | `cost` | `calls`.
-- `aiUsesReport.defaultDays` — المدة الافتراضية لتصدير CSV (`30`).
-- `aiUsesReport.timezoneOffsetHours` — فرق التوقيت عن UTC (أو `null` لتوقيت النظام).
+1. اختر **اليوم** أو **أمس** أو آخر **7 أو 30 أو 90 يومًا**. حدّد Codex أو Antigravity أو كليهما.
+2. اختر **شامل الكاش** لمشاهدة إجمالي التوكنز. اختر **جديد + إخراج** لاستبعاد التوكنز المقروءة من الكاش. يشمل هذا المقياس كتابة الكاش عند تسجيلها.
+3. راجع جدول الجلسات المرتّب حسب المقياس المختار. ابحث بالعنوان أو المعرّف أو النموذج.
+4. اختر **نسخ ملخص** للمشاركة أو **تصدير CSV** لحفظ صف لكل يوم في الفترة المختارة.
 
-## المتطلبات
-- تحتاج الإضافة إلى بيئة المحرر المدمجة مع `node:sqlite` للفحص الأصلي، وإلى `zstd` لقراءة سجلات Codex المضغوطة. يظهر تحذير عند تعذّر قراءة هذه السجلات.
-- إذا غاب دعم SQLite، تستخدم الإضافة Python احتياطيًا. يوصى بإصدار 3.14 أو أحدث لدعم السجلات المضغوطة.
-- تتوفر أسعار مرجعية مرفقة، ويمكن تخصيصها عبر `~/.ai-uses-report/rates.json`. توضع علامة على التكلفة الجزئية والطلبات غير المسعّرة.
-- استخدم `AI_USES_REPORT_MODEL_DIRS` لإضافة مجلدات أوزان قبل تشغيل المحرر. راجع [دليل الأسعار والمسارات](https://github.com/mdalhagg/ai_uses_report#readme).
+تستند الأرقام إلى السجلات التي أمكن قراءتها من Codex وAntigravity، بما فيها جلسات Antigravity عبر T3 Code. راجع تحذيرات الفحص إذا بدا الاستهلاك ناقصًا. التكلفة تقدير لأسعار API، وقد تختلف عن الفاتورة أو حدود الاشتراك. يعرض التقرير مدى تغطية الأسعار للطلبات.
+
+### ما النماذج الموجودة على جهازك؟
+
+افتح **جميع النماذج** واختر **محلية على القرص** لعرض الأوزان المكتشفة وأحجامها. تساعدك الفلاتر الأخرى على تمييز ملفات التعريف التي تفتقر إلى الأوزان، والنماذج الواردة في السجلات، والمحاولات الفاشلة، وكتالوجات الأدوات.
+
+![Arabic model inventory with sample data](https://raw.githubusercontent.com/mdalhagg/ai_uses_report/main/docs/screenshots/models.png)
+
+يدعم الجرد مسارات Ollama وLM Studio وHugging Face. لإضافة مجلدات أخرى، اضبط `AI_USES_REPORT_MODEL_DIRS` قبل تشغيل المحرّر. افصل المسارات بعلامة `;` في Windows أو `:` في macOS وLinux. [دليل مسارات الفحص وتخصيص الأسعار](https://github.com/mdalhagg/ai_uses_report#readme)
+
+## Getting started
+
+1. Install AiUsesReport in your desktop editor. For manual installation, download the VSIX from [GitHub Releases](https://github.com/mdalhagg/ai_uses_report/releases), then choose **Extensions → Install from VSIX…**.
+2. Open the Command Palette and search for **AiUsesReport**. Choose **فتح لوحة استهلاك التوكنز** for the usage dashboard or **عرض جميع نماذج الذكاء الاصطناعي** for the inventory.
+3. If the dashboard is empty, check that the extension host can read your Codex or Antigravity session logs. Use **تحديث** to refresh after a new session.
+
+The extension runs in the editor's Node.js runtime with built-in SQLite. Older runtimes without SQLite use a Python fallback. Reading compressed Codex logs requires Zstandard support in the active runtime. The scanner warns when it cannot read these logs. For the fallback, Python 3.14 or newer includes Zstandard support.
+
+### Settings
+
+| Setting | Default | What it controls |
+| --- | --- | --- |
+| `aiUsesReport.statusBarMetric` | `total` | Show total tokens, fresh usage (`fresh`), estimated cost (`cost`) or request count (`calls`). |
+| `aiUsesReport.refreshIntervalSeconds` | `120` | Refresh the status bar and sidebar summary. Set to `0` to disable periodic refresh. |
+| `aiUsesReport.defaultDays` | `30` | Default CSV period for the sidebar and Command Palette. The dashboard exports its selected period. |
+| `aiUsesReport.timezoneOffsetHours` | `null` | Use the system offset or set a UTC offset in hours. |
+| `aiUsesReport.pythonPath` | Empty | Optional interpreter path for the fallback scanner. |
+
+### Data handling
+
+The extension reads usage logs at startup and scans model directories when you open the inventory. Reports run on the extension host without a separate HTTP server or analytics service. Session titles and paths may be visible on screen. Review the [privacy guide](https://github.com/mdalhagg/ai_uses_report/blob/main/extension/PRIVACY.md) before sharing screenshots.
+
+تُعالج السجلات على الجهاز الذي يشغّل الإضافة. لا تُرفع بيانات الاستخدام إلى الناشر. قد تظهر عناوين الجلسات ومسارات الملفات في اللوحة، فراجعها قبل مشاركة لقطات الشاشة.

@@ -2,12 +2,24 @@
   "name": "ai-uses-report",
   "displayName": "AiUsesReport — تقرير استهلاك التوكنز والنماذج",
   "description": "مراقبة محلية حية لمعدل استهلاك التوكنز (اليوم، أمس، 7/30/90 يوم) وجرد نماذج الذكاء الاصطناعي المكتشفة على الجهاز لـ Antigravity و T3 Code و Codex و Ollama و LM Studio.",
-  "version": "1.2.0",
-  "publisher": "mohammed-local",
+  "version": "1.2.1",
+  "publisher": "mdalhagg",
+  "author": {
+    "name": "Mohammed Alhagg"
+  },
   "license": "MIT",
+  "homepage": "https://github.com/mdalhagg/ai_uses_report#readme",
+  "bugs": {
+    "url": "https://github.com/mdalhagg/ai_uses_report/issues"
+  },
+  "qna": "marketplace",
   "repository": {
     "type": "git",
     "url": "https://github.com/mdalhagg/ai_uses_report.git"
+  },
+  "galleryBanner": {
+    "color": "#0e1726",
+    "theme": "dark"
   },
   "icon": "media/icon.png",
   "engines": {
@@ -21,10 +33,8 @@
     "tokens",
     "usage",
     "ai",
-    "antigravity",
     "codex",
-    "ollama",
-    "arabic"
+    "antigravity"
   ],
   "activationEvents": [
     "onStartupFinished"
