@@ -290,7 +290,7 @@ function getConfiguredTzOffset() {
 async function fetchStatsData(context, days, provider) {
   const tzOffset = getConfiguredTzOffset();
   const safeDays = Math.max(1, Math.min(365, Number(days || 7)));
-  const safeProvider = ["all", "antigravity", "codex", "claude"].includes(provider) ? provider : "all";
+  const safeProvider = ["all", "antigravity", "codex", "claude", "deepseek"].includes(provider) ? provider : "all";
   if (hasNativeSqlite()) {
     return runScan("stats", { days: safeDays, provider: safeProvider, tzOffset });
   }
@@ -316,7 +316,7 @@ async function fetchModelsData(context) {
 async function fetchCsvBuffer(context, days, provider, period) {
   const tzOffset = getConfiguredTzOffset();
   const safeDays = Math.max(1, Math.min(365, Number(days || 30)));
-  const safeProvider = ["all", "antigravity", "codex", "claude"].includes(provider) ? provider : "all";
+  const safeProvider = ["all", "antigravity", "codex", "claude", "deepseek"].includes(provider) ? provider : "all";
   if (hasNativeSqlite()) {
     return runScan("csv", { days: safeDays, provider: safeProvider, tzOffset, period });
   }
@@ -351,7 +351,7 @@ async function refreshSummary(context, silent = false) {
 async function handleExportCsv(context, days, provider, period) {
   const lang = resolveLanguage();
   const safeDays = Number(days || getConfig().get("defaultDays") || 30);
-  const safeProvider = ["all", "antigravity", "codex", "claude"].includes(provider) ? provider : "all";
+  const safeProvider = ["all", "antigravity", "codex", "claude", "deepseek"].includes(provider) ? provider : "all";
   const selectedPeriod = periods.has(period) ? period : undefined;
   const defaultName = `ai-usage-${safeProvider}-${selectedPeriod || safeDays + "d"}.csv`;
   const wsFolder = vscode.workspace.workspaceFolders?.[0]?.uri;
@@ -479,7 +479,7 @@ function openDashboard(context, initialView = "usage") {
     if (msg.type === "fetchStats") {
       try {
         const days = Math.max(1, Math.min(365, Number(msg.days || 7)));
-        const provider = ["all", "antigravity", "codex", "claude"].includes(msg.provider) ? msg.provider : "all";
+        const provider = ["all", "antigravity", "codex", "claude", "deepseek"].includes(msg.provider) ? msg.provider : "all";
         const version = provider === "all" ? ++summaryVersion : null;
         const data = await fetchStatsData(context, days, provider);
         respond({ type: "apiResponse", id: msg.id, ok: true, data });
@@ -623,6 +623,7 @@ class SidebarViewProvider {
   .bar-ag { background: #4f8bff; }
   .bar-cx { background: #2dd4bf; }
   .bar-cl { background: #a78bfa; }
+  .bar-ds { background: #f472b6; }
   details.card { padding: 8px 12px; }
   details.card > summary {
     cursor: pointer;

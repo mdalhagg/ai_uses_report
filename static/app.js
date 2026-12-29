@@ -81,18 +81,21 @@
     if (pv === "antigravity") return "Antigravity";
     if (pv === "codex") return "Codex";
     if (pv === "claude") return "Claude Code";
+    if (pv === "deepseek") return "DeepSeek";
     return L.providerAll || "All";
   }
 
   function providerBadge(pv) {
     if (pv === "antigravity") return `<span class="prov-badge prov-ag">Antigravity</span>`;
     if (pv === "claude") return `<span class="prov-badge prov-cl">Claude Code</span>`;
+    if (pv === "deepseek") return `<span class="prov-badge prov-ds">DeepSeek</span>`;
     return `<span class="prov-badge prov-cx">Codex</span>`;
   }
 
   function providerColor(pv) {
     if (pv === "antigravity") return "var(--ag)";
     if (pv === "claude") return "var(--cl)";
+    if (pv === "deepseek") return "var(--ds)";
     return "var(--cx)";
   }
 
@@ -327,6 +330,31 @@
       .join("");
   }
 
+  function renderProviderBar() {
+    document.querySelectorAll(".prov-chip").forEach((btn) => {
+      const active = btn.dataset.provider === state.provider;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    });
+    if (!$("pvAllVal") || !state.data) return;
+    const d = state.data;
+    const pKey = PERIOD_TO_KEY[state.period];
+    const k = state.mode === "total" ? "total_all" : "fresh_io";
+    const sums = { antigravity: 0, codex: 0, claude: 0, deepseek: 0 };
+    for (const m of d.models[pKey] || []) {
+      if (Object.prototype.hasOwnProperty.call(sums, m.provider)) {
+        sums[m.provider] += m[k] || 0;
+      }
+    }
+    const allTotal = d.periods[pKey]?.[k] || 0;
+    const filtered = d.provider_filter !== "all";
+    $("pvAllVal").textContent = filtered ? "—" : fmtTok(allTotal);
+    $("pvAgVal").textContent = filtered && d.provider_filter !== "antigravity" ? "—" : fmtTok(sums.antigravity);
+    $("pvCxVal").textContent = filtered && d.provider_filter !== "codex" ? "—" : fmtTok(sums.codex);
+    $("pvClVal").textContent = filtered && d.provider_filter !== "claude" ? "—" : fmtTok(sums.claude);
+    $("pvDsVal").textContent = filtered && d.provider_filter !== "deepseek" ? "—" : fmtTok(sums.deepseek);
+  }
+
   function renderLedger() {
     const d = state.data;
     const L = t();
@@ -421,6 +449,7 @@
     const agK = state.mode === "total" ? "ag_total" : "ag_fresh";
     const cxK = state.mode === "total" ? "cx_total" : "cx_fresh";
     const clK = state.mode === "total" ? "cl_total" : "cl_fresh";
+    const dsK = state.mode === "total" ? "ds_total" : "ds_fresh";
 
     $("dailyTitle").textContent = `${L.dailyTitleBase} (${d.window_start} – ${d.today})`;
     $("dailySub").textContent = state.mode === "total" ? L.dailySubTotal : L.dailySubFresh;
@@ -438,6 +467,7 @@
     const cAg = cv("--ag");
     const cCx = cv("--cx");
     const cCl = cv("--cl");
+    const cDs = cv("--ds");
     const cPeak = cv("--peak");
     const cSurface = cv("--surface");
 
@@ -458,25 +488,31 @@
       const agV = row[agK] || 0;
       const cxV = row[cxK] || 0;
       const clV = row[clK] || 0;
-      const totV = agV + cxV + clV;
+      const dsV = row[dsK] || 0;
+      const totV = agV + cxV + clV + dsV;
       const op = idx >= weekStartIdx ? 1 : 0.72;
 
       const agH = (agV / maxV) * ch;
       const cxH = (cxV / maxV) * ch;
       const clH = (clV / maxV) * ch;
+      const dsH = (dsV / maxV) * ch;
       let topY = padT + ch;
 
       if (agV > 0) {
         topY -= agH;
-        s += `<rect x="${bx}" y="${topY}" width="${barW}" height="${Math.max(1.5, agH)}" rx="${cxV + clV > 0 ? 0 : 3}" fill="${cAg}" opacity="${op}"/>`;
+        s += `<rect x="${bx}" y="${topY}" width="${barW}" height="${Math.max(1.5, agH)}" rx="${cxV + clV + dsV > 0 ? 0 : 3}" fill="${cAg}" opacity="${op}"/>`;
       }
       if (cxV > 0) {
         topY -= cxH;
-        s += `<rect x="${bx}" y="${topY}" width="${barW}" height="${Math.max(1.5, cxH)}" rx="${clV > 0 ? 0 : 3}" fill="${cCx}" opacity="${op}"/>`;
+        s += `<rect x="${bx}" y="${topY}" width="${barW}" height="${Math.max(1.5, cxH)}" rx="${clV + dsV > 0 ? 0 : 3}" fill="${cCx}" opacity="${op}"/>`;
       }
       if (clV > 0) {
         topY -= clH;
-        s += `<rect x="${bx}" y="${topY}" width="${barW}" height="${Math.max(1.5, clH)}" rx="3" fill="${cCl}" opacity="${op}"/>`;
+        s += `<rect x="${bx}" y="${topY}" width="${barW}" height="${Math.max(1.5, clH)}" rx="${dsV > 0 ? 0 : 3}" fill="${cCl}" opacity="${op}"/>`;
+      }
+      if (dsV > 0) {
+        topY -= dsH;
+        s += `<rect x="${bx}" y="${topY}" width="${barW}" height="${Math.max(1.5, dsH)}" rx="3" fill="${cDs}" opacity="${op}"/>`;
       }
 
       if (totV > 0 && (days.length <= 14 || totV >= maxV * 0.42 || idx === days.length - 1)) {
@@ -514,6 +550,7 @@
            <div class="tt-row"><span>Antigravity</span><span class="num">${fmtTok(row[agK] || 0)}</span></div>
            <div class="tt-row"><span>Codex</span><span class="num">${fmtTok(row[cxK] || 0)}</span></div>
            <div class="tt-row"><span>Claude Code</span><span class="num">${fmtTok(row[clK] || 0)}</span></div>
+           <div class="tt-row"><span>DeepSeek</span><span class="num">${fmtTok(row[dsK] || 0)}</span></div>
            <div class="tt-row"><span>${L.ttCalls}</span><span class="num">${fmtInt(row.calls)}</span></div>
            <div class="tt-row"><span>${L.ttCache}</span><span class="num">${row.cache_hit_pct.toFixed(1)}%</span></div>
            <div class="tt-row"><span>${L.ttCost}</span><span class="num">${estimate(row)}</span></div>`
@@ -604,7 +641,9 @@
             ? "var(--cx)"
             : r.source.startsWith("claude")
               ? "var(--cl)"
-              : "var(--ag)";
+              : r.source.startsWith("dsh")
+                ? "var(--ds)"
+                : "var(--ag)";
           return `<div class="src-item">
             <div class="src-top">
               <span>${escapeHtml(srcLabel(r.source))}</span>
@@ -805,6 +844,7 @@
     if (state.view === "models") return renderInventory();
     if (!state.data) return;
     renderStatus();
+    renderProviderBar();
     renderLedger();
     renderBurnStrip();
     renderDailyChart();
@@ -1131,6 +1171,17 @@
       state.provider = e.target.value;
       state.sessionLimit = SESSION_PAGE;
       loadView(true);
+    });
+
+    document.querySelectorAll(".prov-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pv = btn.dataset.provider || "all";
+        if (state.provider === pv) return;
+        state.provider = pv;
+        $("providerSelect").value = pv;
+        state.sessionLimit = SESSION_PAGE;
+        loadView(true);
+      });
     });
 
     $("modeTotal").addEventListener("click", () => {

@@ -1,12 +1,13 @@
-## Bilingual EN/AR, Claude Code, Projects & Burn Rate (`v1.3.0`)
+## DeepSeek Harness & 4-Provider Main Strip (`v1.3.1`)
 
-- **Full bilingual UI (`EN` LTR ↔ `AR` RTL):** instant topbar toggle (`EN / ع`) and `aiUsesReport.language` (`auto | ar | en`) setting syncing dashboard, sidebar, and status bar.
-- **Claude Code support:** reads `~/.claude/projects/**/*.jsonl` (respecting `CLAUDE_CONFIG_DIR`), deduplicates streaming snapshots, adds purple stacked bars, `claude` filter, `claude_total` CSV column, and inventory listing.
-- **Rolling 5h & 24h burn-rate strip + 7-day pace delta:** compares current 7-day usage against the previous 7 days.
-- **Projects breakdown:** groups usage by workspace/project across Codex, Claude Code, and T3 Code.
-- **One-page printable HTML / PDF report:** native save dialog inside VS Code / Antigravity IDE, direct download in the web dashboard.
-- **Upgraded sidebar & status bar:** collapsible `<details open>` sections, agent split mini-bars, top projects, and `rate5h` status bar metric.
+- **DeepSeek Harness support:** reads `~/.dsh/sessions/**/*.jsonl.zstd` (respecting `DSH_HOME`) with `request/context` model tracking, `cwd` project extraction, `deepseek_total` CSV column, and inventory listing.
+- **Multi-frame Zstandard fix in Node.js:** `decompressZstdAll` now decodes every concatenated Zstandard frame (matching Python's `compression.zstd`).
+- **4-Provider Quick Bar:** Antigravity, Codex, Claude Code, and DeepSeek are now always displayed side-by-side at the top of the main dashboard and in the sidebar.
 
 ## التحديث
 
-حمّل ملف `ai-uses-report-1.3.0.vsix` وثبّته عبر `Extensions → Install from VSIX…` ثم أعد تحميل النافذة.
+حمّل ملف `ai-uses-report-1.3.1.vsix` وثبّته عبر `Extensions → Install from VSIX…` ثم أعد تحميل النافذة (`Reload Window`):
+
+```powershell
+code --install-extension "ai-uses-report-1.3.1.vsix" --force
+```

@@ -122,19 +122,18 @@
       ["Antigravity", pvWeek.antigravity?.total_all || 0, "bar-ag"],
       ["Codex", pvWeek.codex?.total_all || 0, "bar-cx"],
       ["Claude Code", pvWeek.claude?.total_all || 0, "bar-cl"],
-    ].filter(([, v]) => v > 0);
+      ["DeepSeek", pvWeek.deepseek?.total_all || 0, "bar-ds"],
+    ];
     const pvSum = Math.max(1, pvRows.reduce((a, [, v]) => a + v, 0));
-    const agentsHtml = pvRows.length
-      ? `<details class="card" open>
+    const agentsHtml = `<details class="card" open>
           <summary>${L.agentSplit}</summary>
           <div class="models">
             ${pvRows.map(([name, val, cls]) => {
-              const pct = Math.min(100, (val / pvSum) * 100);
+              const pct = val > 0 ? Math.min(100, (val / pvSum) * 100) : 0;
               return `<div><div class="m-row"><span>${name}</span><span class="num">${fmtTok(val)} (${pct.toFixed(0)}%)</span></div><div class="bar"><span class="${cls}" style="width:${pct.toFixed(1)}%"></span></div></div>`;
             }).join("")}
           </div>
-        </details>`
-      : "";
+        </details>`;
 
     const modelsHtml = top.length
       ? top

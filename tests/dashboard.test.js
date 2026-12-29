@@ -40,8 +40,12 @@ function dashboard(initialView = "usage") {
   const ids = Object.fromEntries([...html.matchAll(/ id="([^"]+)"/g)].map(([, id]) => [id, element()]));
   const tabs = (key) => Object.fromEntries([...html.matchAll(new RegExp('data-' + key + '="([^"]+)"', "g"))]
     .map(([, val]) => [val, element({ [key]: val })]));
-  const periods = tabs("period"), categories = tabs("cat");
-  const selectors = { ".tab": Object.values(periods), ".inv-tab": Object.values(categories) };
+  const periods = tabs("period"), categories = tabs("cat"), providerChips = tabs("provider");
+  const selectors = {
+    ".tab": Object.values(periods),
+    ".inv-tab": Object.values(categories),
+    ".prov-chip": Object.values(providerChips),
+  };
   const pending = [], copied = [];
   const window = {
     __INITIAL_VIEW__: initialView,
@@ -61,7 +65,7 @@ function dashboard(initialView = "usage") {
     }),
   };
   vm.runInNewContext(i18n + "\n" + app, context);
-  return { ids, periods, categories, pending, copied, window, document };
+  return { ids, periods, categories, providerChips, pending, copied, window, document };
 }
 
 function stats(provider = "all", days = 7, values = {}, sessions = []) {
@@ -250,4 +254,26 @@ test("bilingual AR/EN toggle switches dir, lang, labels, and printable HTML expo
   assert.match(exported[0].filename, /-en\.html$/);
   assert.match(exported[0].content, /<html lang="en" dir="ltr">/);
   assert.match(exported[0].content, /demo-app/);
+});
+
+test("main provider bar displays and filters Antigravity, Codex, Claude Code, and DeepSeek", async () => {
+  const { ids, providerChips, pending } = dashboard();
+  assert.deepEqual(Object.keys(providerChips), ["all", "antigravity", "codex", "claude", "deepseek"]);
+  const data = stats("all", 7, { total_all: 1000, fresh_io: 500 });
+  data.models.week = [
+    { provider: "antigravity", model: "g", calls: 1, uncached: 100, cached: 0, output: 0, reasoning: 0, total_all: 400, fresh_io: 200, cache_hit_pct: 0, priced: true, cost_usd: 1, unpriced_calls: 0 },
+    { provider: "codex", model: "c", calls: 1, uncached: 100, cached: 0, output: 0, reasoning: 0, total_all: 300, fresh_io: 150, cache_hit_pct: 0, priced: true, cost_usd: 1, unpriced_calls: 0 },
+    { provider: "claude", model: "l", calls: 1, uncached: 100, cached: 0, output: 0, reasoning: 0, total_all: 200, fresh_io: 100, cache_hit_pct: 0, priced: true, cost_usd: 1, unpriced_calls: 0 },
+    { provider: "deepseek", model: "d", calls: 1, uncached: 100, cached: 0, output: 0, reasoning: 0, total_all: 100, fresh_io: 50, cache_hit_pct: 0, priced: true, cost_usd: 1, unpriced_calls: 0 },
+  ];
+  pending[0].reply(data);
+  await settle();
+  assert.equal(ids.pvAllVal.textContent, "1.0K");
+  assert.equal(ids.pvAgVal.textContent, "400");
+  assert.equal(ids.pvCxVal.textContent, "300");
+  assert.equal(ids.pvClVal.textContent, "200");
+  assert.equal(ids.pvDsVal.textContent, "100");
+  providerChips.deepseek.click();
+  assert.equal(ids.providerSelect.value, "deepseek");
+  assert.match(pending[1].url, /provider=deepseek/);
 });

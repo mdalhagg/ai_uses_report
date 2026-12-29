@@ -133,6 +133,7 @@
       "codex-sessions": "Codex",
       "codex-archived": "Codex (مؤرشف)",
       "claude-projects": "Claude Code",
+      "dsh-sessions": "DeepSeek Harness",
     },
     invStatus: {
       on_disk: "على القرص",
@@ -334,6 +335,7 @@
       "codex-sessions": "Codex",
       "codex-archived": "Codex (Archived)",
       "claude-projects": "Claude Code",
+      "dsh-sessions": "DeepSeek Harness",
     },
     invStatus: {
       on_disk: "On disk",

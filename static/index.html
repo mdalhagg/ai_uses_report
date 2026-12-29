@@ -36,6 +36,7 @@
           <option value="antigravity">Antigravity</option>
           <option value="codex">Codex</option>
           <option value="claude">Claude Code</option>
+          <option value="deepseek">DeepSeek</option>
         </select>
 
         <div class="seg usage-only" role="group" aria-label="طريقة الحساب" data-i18n-aria="modeAria">
@@ -69,6 +70,30 @@
     <div id="warnBanner" class="banner banner-warn hidden" role="status"></div>
 
     <div id="usageView" class="view-stack hidden">
+    <!-- Providers Quick Strip -->
+    <section class="provider-bar" id="providerBar" role="group" aria-label="المزوّدون" data-i18n-aria="providerAria">
+      <button type="button" class="prov-chip active" data-provider="all">
+        <span class="prov-chip-name" data-i18n="providerAll">كل المزوّدين</span>
+        <span class="prov-chip-val num" id="pvAllVal">—</span>
+      </button>
+      <button type="button" class="prov-chip" data-provider="antigravity">
+        <span class="prov-chip-name"><span class="sw sw-ag"></span>Antigravity</span>
+        <span class="prov-chip-val num" id="pvAgVal">—</span>
+      </button>
+      <button type="button" class="prov-chip" data-provider="codex">
+        <span class="prov-chip-name"><span class="sw sw-cx"></span>Codex</span>
+        <span class="prov-chip-val num" id="pvCxVal">—</span>
+      </button>
+      <button type="button" class="prov-chip" data-provider="claude">
+        <span class="prov-chip-name"><span class="sw sw-cl"></span>Claude Code</span>
+        <span class="prov-chip-val num" id="pvClVal">—</span>
+      </button>
+      <button type="button" class="prov-chip" data-provider="deepseek">
+        <span class="prov-chip-name"><span class="sw sw-ds"></span>DeepSeek</span>
+        <span class="prov-chip-val num" id="pvDsVal">—</span>
+      </button>
+    </section>
+
     <!-- Hero Telemetry Ledger Strip -->
     <section class="ledger" aria-label="ملخص الاستهلاك" data-i18n-aria="summaryAria">
       <div class="ledger-hero">
@@ -146,6 +171,7 @@
           <span class="leg"><span class="sw sw-ag"></span>Antigravity</span>
           <span class="leg"><span class="sw sw-cx"></span>Codex</span>
           <span class="leg"><span class="sw sw-cl"></span>Claude Code</span>
+          <span class="leg"><span class="sw sw-ds"></span>DeepSeek</span>
           <span class="leg"><span class="sw-dash"></span><span data-i18n="avg7dLegend">متوسط 7 أيام</span></span>
         </div>
       </div>

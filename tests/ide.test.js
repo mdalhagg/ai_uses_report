@@ -172,7 +172,7 @@ test("sidebar supports English mode, 5h burn rate, agent split, and projects", a
         today: "2026-12-28",
         scan_ms: 42,
         burn_rate: { last_5h: { total_all: 1500, rate_per_hour_total: 300 } },
-        providers_week: { claude: { total_all: 1000 }, codex: { total_all: 500 } },
+        providers_week: { claude: { total_all: 1000 }, codex: { total_all: 500 }, deepseek: { total_all: 250 } },
         top_models_week: [{ model: "claude-sonnet-4-6", total_all: 1000 }],
         top_projects_week: [{ project: "my-repo", total_all: 1500 }],
       },
@@ -182,6 +182,8 @@ test("sidebar supports English mode, 5h burn rate, agent split, and projects", a
   assert.equal(root.dir, "ltr");
   assert.match(box.innerHTML, /Last 5 hours/);
   assert.match(box.innerHTML, /Claude Code/);
+  assert.match(box.innerHTML, /DeepSeek/);
+  assert.match(box.innerHTML, /Antigravity/);
   assert.match(box.innerHTML, /my-repo/);
   assert.match(box.innerHTML, /Unavailable/);
 });

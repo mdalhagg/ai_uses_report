@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * Pure Node.js local LLM token usage scanner for Antigravity, T3 Code, Codex, and Claude Code.
+ * Pure Node.js local LLM token usage scanner for Antigravity, T3 Code, Codex, Claude Code, and DeepSeek Harness.
  * Uses built-in `node:sqlite` (Node 22.5+) and `node:zlib.zstdDecompressSync` (Node 22.15+).
  * Zero external dependencies, zero Python required.
  */
@@ -330,6 +330,12 @@ function claudeProjectsDir() {
   return path.join(base, "projects");
 }
 
+function dshSessionsDir() {
+  const cfg = (process.env.DSH_HOME || "").trim();
+  const base = cfg ? cfg.replace(/^~(?=[/\\]|$)/, () => HOME) : path.join(HOME, ".dsh");
+  return path.join(base, "sessions");
+}
+
 function projectNameFromCwd(cwd) {
   if (typeof cwd !== "string") return "";
   const cleaned = cwd.trim().replace(/[/\\]+$/, "");
@@ -457,13 +463,19 @@ function listSourcesStatus() {
     ["codex-sessions", path.join(HOME, ".codex", "sessions")],
     ["codex-archived", path.join(HOME, ".codex", "archived_sessions")],
     ["claude-projects", claudeProjectsDir()],
+    ["dsh-sessions", dshSessionsDir()],
   ]) {
     let exists = false;
     let files = 0;
     try {
       exists = fs.existsSync(dir);
       if (exists) {
-        files = walkFiles(dir, label === "claude-projects" ? [".jsonl"] : [".jsonl", ".jsonl.zst"]).length;
+        const exts = label === "claude-projects"
+          ? [".jsonl"]
+          : label === "dsh-sessions"
+            ? [".jsonl", ".jsonl.zst", ".jsonl.zstd"]
+            : [".jsonl", ".jsonl.zst"];
+        files = walkFiles(dir, exts).length;
       }
     } catch {}
     status.push({ label, path: dir, files, available: exists });
@@ -568,14 +580,19 @@ function scanAntigravity(cutoffDay, cutoffMtimeMs, offsetMin, enumMap, projects 
   return [records, warnings];
 }
 
-// Some Node versions return partial output from a truncated zstd stream.
-// Check frame and block boundaries (RFC 8878 §3.1) before decoding.
-function checkZstdFrames(buf) {
+// Some Node versions return partial output from a truncated zstd stream, and
+// stop after the first frame of concatenated multi-frame zstd logs (such as DSH).
+// Walk every frame boundary (RFC 8878 §3.1) and decompress each frame.
+function decompressZstdAll(buf) {
+  const chunks = [];
   let i = 0;
   do {
+    const start = i;
     const magic = buf.readUInt32LE(i);
     i += 4;
+    let skippable = false;
     if ((magic >>> 4) === 0x184d2a5) {
+      skippable = true;
       i += 4 + buf.readUInt32LE(i); // skippable frame
     } else {
       if (magic !== 0xfd2fb528) throw new Error("invalid zstd frame");
@@ -590,7 +607,11 @@ function checkZstdFrames(buf) {
       if (flags & 4) i += 4;
     }
     if (i > buf.length) throw new Error("truncated zstd frame");
+    if (!skippable) {
+      chunks.push(zlib.zstdDecompressSync(buf.subarray(start, i)));
+    }
   } while (i < buf.length);
+  return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
 }
 
 function signature(usage) {
@@ -602,8 +623,7 @@ function signature(usage) {
 function parseCodexFile(filePath) {
   let buf = fs.readFileSync(filePath);
   if (filePath.endsWith(".zst")) {
-    checkZstdFrames(buf);
-    buf = zlib.zstdDecompressSync(buf);
+    buf = decompressZstdAll(buf);
   }
   const events = [];
   let bad = 0, model = "unknown", session = path.basename(filePath), project = "", prev = null;
@@ -762,6 +782,94 @@ function scanClaude(cutoffDay, cutoffMtimeMs, offsetMin) {
   return [[...best.values()].map((e) => e.rec), warnings];
 }
 
+function parseDshFile(filePath) {
+  let buf = fs.readFileSync(filePath);
+  if (filePath.endsWith(".zst") || filePath.endsWith(".zstd")) {
+    buf = decompressZstdAll(buf);
+  }
+  const events = [];
+  let bad = 0;
+  const parent = path.basename(path.dirname(filePath));
+  let session = parent.startsWith("session-") ? parent : path.basename(filePath);
+  let model = "deepseek";
+  let project = "";
+  for (let start = 0; start < buf.length;) {
+    const newline = buf.indexOf(10, start);
+    const end = newline < 0 ? buf.length : newline;
+    const line = buf.toString("utf8", start, end).trim();
+    start = end + 1;
+    if (!line) continue;
+    let obj;
+    try { obj = JSON.parse(line); } catch { bad++; continue; }
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) { bad++; continue; }
+    if (obj.type === "session") {
+      if (typeof obj.id === "string" && obj.id) session = obj.id;
+      const pCwd = projectNameFromCwd(obj.cwd);
+      if (pCwd) project = pCwd;
+    } else if (obj.type === "request/context") {
+      const data = obj.data;
+      if (data && typeof data === "object" && typeof data.model === "string" && data.model) {
+        model = data.model;
+      }
+    } else if (obj.type === "assistant/message") {
+      const data = obj.data;
+      if (!data || typeof data !== "object" || Array.isArray(data)) continue;
+      const usage = data.usage;
+      if (!usage || typeof usage !== "object" || Array.isArray(usage)) continue;
+      const vals = [];
+      let valid = true;
+      for (const field of ["inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens", "thinkingTokens"]) {
+        const raw = usage[field] == null ? 0 : usage[field];
+        if (!Number.isSafeInteger(raw) || raw < 0) { valid = false; break; }
+        vals.push(raw);
+      }
+      if (!valid) { bad++; continue; }
+      const [inp, cached, cw, output, reasoning] = vals;
+      if (inp + cached + cw + output === 0) continue;
+      const ts = Number.isSafeInteger(obj.time) && obj.time >= 0 && obj.time <= 253402214400000
+        ? obj.time
+        : isoToMs(obj.timestamp);
+      if (!ts || ts < 0 || ts > 253402214400000) { bad++; continue; }
+      const seq = Number.isSafeInteger(obj.seq) ? obj.seq : "";
+      const key = `${session}|${seq}|${ts}|${inp}|${cached}|${cw}|${output}`;
+      events.push({ key, session, model, project, ts, uncached: inp, cached, cache_write: cw, output, reasoning });
+    }
+  }
+  return { events, bad };
+}
+
+function scanDeepseek(cutoffDay, cutoffMtimeMs, offsetMin) {
+  const base = dshSessionsDir();
+  if (!fs.existsSync(base)) return [[], []];
+  const records = [], warnings = [], seen = new Set();
+  for (const filePath of walkFiles(base, [".jsonl", ".jsonl.zst", ".jsonl.zstd"], warnings)) {
+    const file = path.basename(filePath);
+    try {
+      const stat = fs.statSync(filePath);
+      if (stat.mtimeMs < cutoffMtimeMs) continue;
+      if ((file.endsWith(".zst") || file.endsWith(".zstd")) && typeof zlib.zstdDecompressSync !== "function") {
+        warnings.push(`تعذّرت قراءة ${file} لغياب دعم zstd`);
+        continue;
+      }
+      const { events, bad } = cachedFile(filePath, fingerprint(stat), () => parseDshFile(filePath));
+      if (bad) warnings.push(`${file} — عدد السطور التالفة التي تم تخطيها ${bad}`);
+      for (const { key, session, model, project, ts, uncached, cached, cache_write, output, reasoning } of events) {
+        const day = dayOfMs(ts, offsetMin);
+        if (day < cutoffDay || seen.has(key)) continue;
+        seen.add(key);
+        records.push({
+          provider: "deepseek", source: "dsh-sessions", session, project,
+          ts_ms: ts, day, hour: hourOfMs(ts, offsetMin), model,
+          uncached, cached, cache_write, output, reasoning,
+        });
+      }
+    } catch (err) {
+      warnings.push(`تعذرت قراءة ${file} (${err.message})`);
+    }
+  }
+  return [records, warnings];
+}
+
 // ---- Aggregation ----
 
 function aggregateSubset(subset, rateCache, rateDoc) {
@@ -901,7 +1009,7 @@ function groupSessions(subset, rateCache, rateDoc, titles, limit) {
 function collectReport({ days = 30, provider = "all", tzOffset = null, summaryOnly = false } = {}) {
   const t0 = Date.now();
   const daysWindow = Math.max(1, Math.min(365, Math.floor(Number(days || 30))));
-  const safeProvider = ["all", "antigravity", "codex", "claude"].includes(provider) ? provider : "all";
+  const safeProvider = ["all", "antigravity", "codex", "claude", "deepseek"].includes(provider) ? provider : "all";
   const offsetMin = getTzOffsetMinutes(tzOffset);
   const nowMs = Date.now();
   const todayStr = dayOfMs(nowMs, offsetMin);
@@ -930,6 +1038,11 @@ function collectReport({ days = 30, provider = "all", tzOffset = null, summaryOn
   }
   if (safeProvider === "all" || safeProvider === "claude") {
     const [r, w] = scanClaude(cutoffDay, cutoffMtimeMs, offsetMin);
+    for (const record of r) records.push(record);
+    warnings.push(...w);
+  }
+  if (safeProvider === "all" || safeProvider === "deepseek") {
+    const [r, w] = scanDeepseek(cutoffDay, cutoffMtimeMs, offsetMin);
     for (const record of r) records.push(record);
     warnings.push(...w);
   }
@@ -966,7 +1079,7 @@ function collectReport({ days = 30, provider = "all", tzOffset = null, summaryOn
   const burn_rate = { last_5h: burnBucket(5), last_24h: burnBucket(24) };
   const previous_periods = { week: aggregateSubset(prevWeekRecs, rateCache, rateDoc) };
   const providers_week = {};
-  for (const pv of ["antigravity", "codex", "claude"]) {
+  for (const pv of ["antigravity", "codex", "claude", "deepseek"]) {
     const a = aggregateSubset(weekRecs.filter((r) => r.provider === pv), rateCache, rateDoc);
     providers_week[pv] = {
       total_all: a.total_all,
@@ -1000,6 +1113,7 @@ function collectReport({ days = 30, provider = "all", tzOffset = null, summaryOn
     const agA = aggregateSubset(sub.filter((r) => r.provider === "antigravity"), rateCache, rateDoc);
     const cxA = aggregateSubset(sub.filter((r) => r.provider === "codex"), rateCache, rateDoc);
     const clA = aggregateSubset(sub.filter((r) => r.provider === "claude"), rateCache, rateDoc);
+    const dsA = aggregateSubset(sub.filter((r) => r.provider === "deepseek"), rateCache, rateDoc);
     return {
       day: d,
       wd: weekdayOfDayStr(d),
@@ -1010,6 +1124,8 @@ function collectReport({ days = 30, provider = "all", tzOffset = null, summaryOn
       cx_fresh: cxA.fresh_io,
       cl_total: clA.total_all,
       cl_fresh: clA.fresh_io,
+      ds_total: dsA.total_all,
+      ds_fresh: dsA.fresh_io,
     };
   });
 
@@ -1092,7 +1208,7 @@ function exportCsvBuffer({ days = 30, provider = "all", tzOffset = null, period 
     lines.push([
       d.day, d.wd, d.calls, d.sessions, d.uncached, d.cached,
       d.cache_write, d.output, d.reasoning, d.total_all, d.fresh_io,
-      d.cache_hit_pct, d.ag_total, d.cx_total, d.cl_total, d.cost_usd, d.savings_usd,
+      d.cache_hit_pct, d.ag_total, d.cx_total, d.cl_total, d.ds_total, d.cost_usd, d.savings_usd,
       d.unpriced_calls, status, stats.warnings.length,
     ].join(","));
   }

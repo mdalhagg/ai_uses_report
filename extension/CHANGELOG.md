@@ -2,6 +2,16 @@
 
 All notable changes to the **AiUsesReport** extension are documented in this file.
 
+## [1.3.1] - 2026-12-29
+
+### Added
+- **DeepSeek Harness** log scanning (`~/.dsh/sessions/**/*.jsonl.zstd` and `.jsonl`, honoring `DSH_HOME`) with `request/context` model tracking, `cwd` project extraction, CSV column (`deepseek_total`), inventory integration, and rose stacked daily bars.
+- Quick **4-provider filter strip** (`All · Antigravity · Codex · Claude Code · DeepSeek`) at the top of the main dashboard and all 4 agents always visible in the sidebar.
+- Automated multi-frame Zstandard parity tests (`tests/test_deepseek.py`) and provider-bar UI tests.
+
+### Fixed
+- Fixed Node.js Zstandard decompression (`decompressZstdAll`) to decode **concatenated multi-frame** `.zstd` / `.zst` logs instead of stopping after the first frame (matching Python `compression.zstd`).
+
 ## [1.3.0] - 2026-12-29
 
 ### Added

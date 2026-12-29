@@ -330,7 +330,7 @@ def _scan_used_models(tz: datetime.timezone, rate_doc: dict[str, Any], tz_offset
         for m in rep["models"]["window"]:
             if m["model"] in ("ag-enum-0", "ag-enum-1050"):
                 continue
-            tool = {"antigravity": "Antigravity", "codex": "Codex", "claude": "Claude Code"}.get(m["provider"], m["provider"])
+            tool = {"antigravity": "Antigravity", "codex": "Codex", "claude": "Claude Code", "deepseek": "DeepSeek Harness"}.get(m["provider"], m["provider"])
             k = (tool, m["model"])
             previous = agg.get(k, {})
             last_seen = max(m.get("last_seen") or "", _iso_date_from_ms(previous.get("last_ms"), tz))

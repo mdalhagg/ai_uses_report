@@ -46,6 +46,7 @@
     "antigravity_total",
     "codex_total",
     "claude_total",
+    "deepseek_total",
     "estimated_cost_usd",
     "cache_savings_usd",
     "unpriced_calls",

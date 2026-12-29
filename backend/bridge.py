@@ -33,7 +33,7 @@ def main() -> int:
 
     p_stats = sub.add_parser("stats")
     p_stats.add_argument("--days", type=int, default=7)
-    p_stats.add_argument("--provider", choices=["all", "antigravity", "codex", "claude"], default="all")
+    p_stats.add_argument("--provider", choices=["all", "antigravity", "codex", "claude", "deepseek"], default="all")
     p_stats.add_argument("--tz", type=float, default=None)
 
     p_models = sub.add_parser("models")
@@ -41,7 +41,7 @@ def main() -> int:
 
     p_csv = sub.add_parser("csv")
     p_csv.add_argument("--days", type=int, default=30)
-    p_csv.add_argument("--provider", choices=["all", "antigravity", "codex", "claude"], default="all")
+    p_csv.add_argument("--provider", choices=["all", "antigravity", "codex", "claude", "deepseek"], default="all")
     p_csv.add_argument("--tz", type=float, default=None)
     p_csv.add_argument("--period", choices=tuple(PERIOD_DAYS))
 

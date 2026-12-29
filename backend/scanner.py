@@ -1,5 +1,5 @@
 """
-Local LLM token usage scanner for Antigravity, T3 Code, Codex, and Claude Code.
+Local LLM token usage scanner for Antigravity, T3 Code, Codex, Claude Code, and DeepSeek Harness.
 Zero external dependencies — Python stdlib only (3.14+ includes zstd).
 """
 
@@ -295,6 +295,11 @@ def claude_projects_dir() -> Path:
     return (Path(cfg).expanduser() if cfg else HOME / ".claude") / "projects"
 
 
+def dsh_sessions_dir() -> Path:
+    cfg = os.environ.get("DSH_HOME", "").strip()
+    return (Path(cfg).expanduser() if cfg else HOME / ".dsh") / "sessions"
+
+
 def project_name_from_cwd(cwd: Any) -> str:
     if not isinstance(cwd, str):
         return ""
@@ -410,11 +415,16 @@ def list_sources_status() -> list[dict[str, Any]]:
         ("codex-sessions", HOME / ".codex" / "sessions"),
         ("codex-archived", HOME / ".codex" / "archived_sessions"),
         ("claude-projects", claude_projects_dir()),
+        ("dsh-sessions", dsh_sessions_dir()),
     ]:
         exists = p.exists()
         cnt = 0
         if exists:
-            exts = (".jsonl",) if label == "claude-projects" else (".jsonl", ".jsonl.zst")
+            exts = (
+                (".jsonl",) if label == "claude-projects"
+                else (".jsonl", ".jsonl.zst", ".jsonl.zstd") if label == "dsh-sessions"
+                else (".jsonl", ".jsonl.zst")
+            )
             for _, _, fnames in os.walk(p):
                 cnt += sum(1 for f in fnames if f.endswith(exts))
         status.append({"label": label, "path": str(p), "files": cnt, "available": exists})
@@ -711,6 +721,107 @@ def scan_claude(
     return [entry[1] for entry in best.values()], warnings
 
 
+@lru_cache(maxsize=256)
+def _dsh_events(path: Path, version, compressed: bool):
+    events = []
+    bad = 0
+    session = path.parent.name if path.parent.name.startswith("session-") else path.stem
+    model = "deepseek"
+    project = ""
+    opener = _zstd.open if compressed else open
+    with opener(path, "rt", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+                if not isinstance(obj, dict):
+                    raise ValueError()
+                etype = obj.get("type")
+                if etype == "session":
+                    if isinstance(obj.get("id"), str) and obj["id"]:
+                        session = obj["id"]
+                    p_cwd = project_name_from_cwd(obj.get("cwd"))
+                    if p_cwd:
+                        project = p_cwd
+                elif etype == "request/context":
+                    data = obj.get("data")
+                    if isinstance(data, dict) and isinstance(data.get("model"), str) and data["model"]:
+                        model = data["model"]
+                elif etype == "assistant/message":
+                    data = obj.get("data")
+                    if not isinstance(data, dict):
+                        continue
+                    usage = data.get("usage")
+                    if not isinstance(usage, dict):
+                        continue
+                    vals = []
+                    for field in ("inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens", "thinkingTokens"):
+                        raw = usage.get(field, 0)
+                        if raw is None:
+                            raw = 0
+                        if type(raw) is not int or raw < 0 or raw > 2**53 - 1:
+                            raise ValueError("invalid counter")
+                        vals.append(raw)
+                    inp, cached, cw, output, reasoning = vals
+                    if inp + cached + cw + output == 0:
+                        continue
+                    ts = obj.get("time")
+                    if type(ts) is not int or ts < 0 or ts > 253402214400000:
+                        ts = iso_to_ms(obj.get("timestamp"))
+                    if not ts or ts < 0 or ts > 253402214400000:
+                        raise ValueError("invalid timestamp")
+                    seq = obj.get("seq")
+                    key = (session, seq if type(seq) is int else None, ts, inp, cached, cw, output)
+                    events.append((key, session, model, ts, (inp, cached, cw, output, reasoning), project))
+            except (ValueError, TypeError, OverflowError, RecursionError):
+                bad += 1
+    return events, bad
+
+
+def scan_deepseek(
+    cutoff_day: str,
+    cutoff_mtime: float,
+    tz: datetime.timezone,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    base = dsh_sessions_dir()
+    if not base.exists():
+        return [], []
+    records, warnings, seen = [], [], set()
+    for root, dirs, files in os.walk(base, onerror=lambda ex: warnings.append(str(ex))):
+        dirs.sort()
+        for fn in sorted(files):
+            if not fn.endswith((".jsonl", ".jsonl.zst", ".jsonl.zstd")):
+                continue
+            path = Path(root) / fn
+            try:
+                stat = path.stat()
+                if stat.st_mtime < cutoff_mtime:
+                    continue
+                compressed = fn.endswith((".zst", ".zstd"))
+                if compressed and _zstd is None:
+                    warnings.append(f"تعذّرت قراءة {fn} لغياب دعم zstd")
+                    continue
+                events, bad = _dsh_events(path, _fingerprint(stat), compressed)
+            except Exception as ex:
+                warnings.append(f"تعذّرت قراءة {fn} ({type(ex).__name__})")
+                continue
+            if bad:
+                warnings.append(f"{fn} — عدد السطور التالفة التي تم تخطيها {bad}")
+            for key, session, model, ts, (inp, cached, cw, output, reasoning), project in events:
+                day = day_of_ms(ts, tz)
+                if day < cutoff_day or key in seen:
+                    continue
+                seen.add(key)
+                records.append({
+                    "provider": "deepseek", "source": "dsh-sessions", "session": session, "project": project,
+                    "ts_ms": ts, "day": day, "hour": hour_of_ms(ts, tz), "model": model,
+                    "uncached": inp, "cached": cached, "cache_write": cw,
+                    "output": output, "reasoning": reasoning,
+                })
+    return records, warnings
+
+
 # ---- Aggregation ----
 
 def aggregate_subset(
@@ -852,7 +963,7 @@ def collect_report(
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     days_window = max(1, min(365, int(days)))
-    if provider not in ("all", "antigravity", "codex", "claude"):
+    if provider not in ("all", "antigravity", "codex", "claude", "deepseek"):
         provider = "all"
     tz = get_local_tz(tz_offset)
     now = datetime.datetime.now(tz)
@@ -888,6 +999,10 @@ def collect_report(
         cl_r, cl_w = scan_claude(cutoff_day, cutoff_mtime, tz)
         records.extend(cl_r)
         warnings.extend(cl_w)
+    if provider in ("all", "deepseek"):
+        ds_r, ds_w = scan_deepseek(cutoff_day, cutoff_mtime, tz)
+        records.extend(ds_r)
+        warnings.extend(ds_w)
 
     rate_cache: dict[str, dict[str, Any] | None] = {}
     week_days = [(today_date - datetime.timedelta(days=i)).isoformat() for i in range(6, -1, -1)]
@@ -912,7 +1027,7 @@ def collect_report(
     burn_rate = {"last_5h": _burn(5), "last_24h": _burn(24)}
     previous_periods = {"week": aggregate_subset(prev_week_recs, rate_cache, rate_doc)}
     providers_week = {}
-    for pv in ("antigravity", "codex", "claude"):
+    for pv in ("antigravity", "codex", "claude", "deepseek"):
         a = aggregate_subset([r for r in week_recs if r["provider"] == pv], rate_cache, rate_doc)
         providers_week[pv] = {
             "total_all": a["total_all"],
@@ -935,6 +1050,7 @@ def collect_report(
         ag_a = aggregate_subset([r for r in sub if r["provider"] == "antigravity"], rate_cache, rate_doc)
         cx_a = aggregate_subset([r for r in sub if r["provider"] == "codex"], rate_cache, rate_doc)
         cl_a = aggregate_subset([r for r in sub if r["provider"] == "claude"], rate_cache, rate_doc)
+        ds_a = aggregate_subset([r for r in sub if r["provider"] == "deepseek"], rate_cache, rate_doc)
         daily.append({
             "day": d,
             "wd": datetime.date.fromisoformat(d).strftime("%a"),
@@ -945,6 +1061,8 @@ def collect_report(
             "cx_fresh": cx_a["fresh_io"],
             "cl_total": cl_a["total_all"],
             "cl_fresh": cl_a["fresh_io"],
+            "ds_total": ds_a["total_all"],
+            "ds_fresh": ds_a["fresh_io"],
         })
 
     hourly: dict[str, list[dict[str, Any]]] = {}
@@ -1037,6 +1155,7 @@ def export_csv_bytes(days: int = 30, provider: str = "all", tz_offset: float | N
             d["ag_total"],
             d["cx_total"],
             d["cl_total"],
+            d["ds_total"],
             d["cost_usd"],
             d["savings_usd"],
             d["unpriced_calls"], status, len(stats["warnings"]),

@@ -4,6 +4,7 @@
 - **Antigravity** (تطبيق سطح المكتب، IDE، CLI، ACP، و T3 Code)
 - **Codex** (ملفات `.jsonl` و `.jsonl.zst` في `~/.codex/sessions`)
 - **Claude Code** (ملفات `.jsonl` في `~/.claude/projects` مع دعم `CLAUDE_CONFIG_DIR`)
+- **DeepSeek Harness** (ملفات `.jsonl.zstd` و`.jsonl` متعددة الإطارات في `~/.dsh/sessions` مع دعم `DSH_HOME`)
 
 ## التشغيل السريع
 للموقع استخدم Python 3.10 أو أحدث، ويفضّل 3.14 أو أحدث لقراءة الملفات المضغوطة عبر `compression.zstd`. انقر نقرتين على `start.cmd` أو شغّل من الطرفية:
@@ -34,15 +35,21 @@ python server.py --tz-offset 3        # تحديد فرق التوقيت عن UT
 - `start.cmd` — مشغّل Windows بنقرة واحدة
 
 ## الإضافة لـ VS Code و Antigravity IDE
-حمّل ملف `ai-uses-report-1.3.0.vsix` من صفحة [Releases](https://github.com/mdalhagg/ai_uses_report/releases) (أو ابنِه محلياً عبر `python -X utf8 extension\build_vsix.py`) ثم ثبّته. تعمل الإضافة في المحررات الحديثة دون تثبيت Python. راجع [متطلبات الإضافة](extension/README.md) و[دليل النشر على المتجرين](extension/PUBLISHING.md):
+حمّل ملف `ai-uses-report-1.3.1.vsix` من صفحة [Releases](https://github.com/mdalhagg/ai_uses_report/releases) (أو ابنِه محلياً عبر `python -X utf8 extension\build_vsix.py`) ثم ثبّته. تعمل الإضافة في المحررات الحديثة دون تثبيت Python. راجع [متطلبات الإضافة](extension/README.md) و[دليل النشر على المتجرين](extension/PUBLISHING.md):
 
 ```powershell
 # VS Code
-code --install-extension "ai-uses-report-1.3.0.vsix"
+code --install-extension "ai-uses-report-1.3.1.vsix"
 
 # Antigravity IDE
-antigravity-ide --install-extension "ai-uses-report-1.3.0.vsix"
+antigravity-ide --install-extension "ai-uses-report-1.3.1.vsix"
 ```
+
+## الجديد في 1.3.1
+
+- إضافة **DeepSeek Harness** (`~/.dsh/sessions/**/*.jsonl.zstd` مع دعم `DSH_HOME`) كمزوّد أساسي بجانب **Antigravity** و**Codex** و**Claude Code**.
+- دعم فك ضغط ملفات **Zstandard متعددة الإطارات** في محرّك Node.js (`decompressZstdAll`) لضمان قراءة جميع أحداث DeepSeek Harness بدقة مطابقة لمحرّك Python.
+- إضافة شريط **المزوّدين الأربعة** (`كل المزوّدين · Antigravity · Codex · Claude Code · DeepSeek`) أعلى الواجهة الرئيسية وفي الشريط الجانبي مع عمود `deepseek_total` في CSV.
 
 ## الجديد في 1.3.0
 

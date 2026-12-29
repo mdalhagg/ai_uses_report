@@ -290,7 +290,7 @@ function scanUsedModels(offsetMin, tzOffset, rateDoc, warnings) {
     for (const warning of rep.warnings || []) warnings.push(warning);
     for (const m of rep.models.window || []) {
       if (m.model === "ag-enum-0" || m.model === "ag-enum-1050") continue;
-      const tool = { antigravity: "Antigravity", codex: "Codex", claude: "Claude Code" }[m.provider] || m.provider;
+      const tool = { antigravity: "Antigravity", codex: "Codex", claude: "Claude Code", deepseek: "DeepSeek Harness" }[m.provider] || m.provider;
       const key = tool + "\0" + m.model;
       const prev = agg.get(key);
       const previousDay = prev?.lastMs ? dayOfMs(prev.lastMs, offsetMin) : "";

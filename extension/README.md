@@ -1,6 +1,6 @@
 # AiUsesReport
 
-Track **Antigravity, Codex, and Claude Code token usage** in VS Code or Antigravity IDE. Click the status bar to inspect rolling 5h/24h burn rates, project breakdowns, models, and sessions; compare fresh tokens with cache reads; and export daily CSV or printable one-page HTML/PDF reports. The dashboard and sidebar support **both English (LTR) and Arabic (RTL)** with light and dark themes.
+Track **Antigravity, Codex, Claude Code, and DeepSeek Harness token usage** in VS Code or Antigravity IDE. Click the status bar to inspect rolling 5h/24h burn rates, project breakdowns, models, and sessions; compare fresh tokens with cache reads; and export daily CSV or printable one-page HTML/PDF reports. The dashboard and sidebar support **both English (LTR) and Arabic (RTL)** with light and dark themes.
 
 [Privacy](https://github.com/mdalhagg/ai_uses_report/blob/main/extension/PRIVACY.md) · [Changelog](https://github.com/mdalhagg/ai_uses_report/blob/main/extension/CHANGELOG.md) · [Report an issue](https://github.com/mdalhagg/ai_uses_report/issues)
 
