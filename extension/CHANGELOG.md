@@ -2,6 +2,14 @@
 
 All notable changes to the **AiUsesReport** extension are documented in this file.
 
+## [1.3.2] - 2026-12-29
+
+### Added
+- **Verified Token Accounting Breakdown panel** showing proportional stacked bar, exact counts for all 5 buckets (`Uncached`, `Cache Write`, `Cache Read`, `Output`, `Reasoning` clearly marked as included inside output), and live verification formulas (`Total` & `Fresh + output` & `Cache hit %`).
+- Added `Cache Write`, `Fresh + Out`, and `Total` sortable columns plus reconciliation `<tfoot>` total rows to Models, Projects, and Sessions tables, and `Cache Write` row to Sources & output split.
+- Upgraded **printable one-page HTML / PDF report** with the full token breakdown, sources table, top 10 sessions table, table totals, and provider normalization methodology note.
+- Included all 5 token buckets in **Copy summary**.
+
 ## [1.3.1] - 2026-12-29
 
 ### Added

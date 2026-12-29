@@ -160,6 +160,25 @@
       </div>
     </section>
 
+    <!-- Detailed Token Accounting Breakdown -->
+    <section class="panel" id="accountingSection">
+      <div class="panel-head">
+        <div>
+          <h2 class="panel-title" data-i18n="acctTitle">تفصيل الاحتساب الصحيح للتوكنز</h2>
+          <p class="panel-sub" data-i18n="acctSub">يُفصل كل نوع لمنع التكرار — وتوكنز التفكير مضمّنة داخل الإخراج ولا تُجمع فوقه</p>
+        </div>
+        <div class="legend" id="acctLegend">
+          <span class="leg"><span class="sw sw-u"></span><span data-i18n="acctUncached">إدخال جديد (Uncached)</span></span>
+          <span class="leg"><span class="sw sw-cw"></span><span data-i18n="acctCacheWrite">كتابة كاش (Cache Write)</span></span>
+          <span class="leg"><span class="sw sw-c"></span><span data-i18n="acctCached">قراءة كاش (Cache Read)</span></span>
+          <span class="leg"><span class="sw sw-o"></span><span data-i18n="acctOutput">الإخراج (Output)</span></span>
+        </div>
+      </div>
+      <div class="acct-bar" id="acctBar" aria-hidden="true"></div>
+      <div class="acct-grid" id="acctGrid"></div>
+      <div class="acct-formula" id="acctFormula"></div>
+    </section>
+
     <!-- Primary Daily Chart -->
     <section class="panel">
       <div class="panel-head">
@@ -252,6 +271,7 @@
             </tr>
           </thead>
           <tbody id="projectsBody"></tbody>
+          <tfoot id="projectsFoot"></tfoot>
         </table>
       </div>
     </section>
@@ -277,13 +297,17 @@
               <th class="sortable" data-sort="calls" data-i18n="colCalls">الاستدعاءات</th>
               <th class="sortable" data-sort="share" data-i18n="colShare">الحصة</th>
               <th class="sortable" data-sort="uncached" data-i18n="colUncached">إدخال جديد</th>
+              <th class="sortable" data-sort="cache_write" data-i18n="colCacheWrite">كتابة كاش</th>
               <th class="sortable" data-sort="cached" data-i18n="colCached">من الكاش</th>
               <th class="sortable" data-sort="output" data-i18n="colOutput">الإخراج (التفكير)</th>
+              <th class="sortable" data-sort="fresh_io" data-i18n="colFresh">جديد + إخراج</th>
+              <th class="sortable" data-sort="total_all" data-i18n="colTotal">الإجمالي</th>
               <th class="sortable" data-sort="cache_hit_pct" data-i18n="colCachePct">الكاش %</th>
               <th class="sortable" data-sort="cost_usd" data-i18n="colCost">التكلفة*</th>
             </tr>
           </thead>
           <tbody id="modelsBody"></tbody>
+          <tfoot id="modelsFoot"></tfoot>
         </table>
       </div>
     </section>
@@ -313,6 +337,7 @@
             </tr>
           </thead>
           <tbody id="sessionsBody"></tbody>
+          <tfoot id="sessionsFoot"></tfoot>
         </table>
       </div>
       <button type="button" id="moreSessions" class="btn hidden" aria-controls="sessionsBody" data-i18n="moreSessions">عرض المزيد من الجلسات</button>

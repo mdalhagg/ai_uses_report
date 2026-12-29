@@ -436,6 +436,64 @@
     }
   }
 
+  function renderAccounting() {
+    if (!$("acctGrid") || !$("acctBar") || !$("acctFormula")) return;
+    const d = state.data;
+    const L = t();
+    const pKey = PERIOD_TO_KEY[state.period];
+    const p = d.periods[pKey] || {};
+    const u = p.uncached || 0;
+    const cw = p.cache_write || 0;
+    const c = p.cached || 0;
+    const o = p.output || 0;
+    const r = p.reasoning || 0;
+    const tot = u + cw + c + o;
+    const fresh = u + cw + o;
+    const denom = Math.max(1, tot);
+    const pct = (v) => ((v / denom) * 100).toFixed(1);
+    const reasPct = o > 0 ? ((r / o) * 100).toFixed(1) : "0.0";
+
+    const segs = [
+      ["u", u], ["cw", cw], ["c", c], ["o", o],
+    ].filter(([, v]) => v > 0);
+    $("acctBar").innerHTML = segs
+      .map(([cls, v]) => `<span class="acct-seg acct-seg-${cls}" style="width:${((v / denom) * 100).toFixed(2)}%"></span>`)
+      .join("");
+
+    const cards = [
+      { cls: "sw-u", lbl: L.acctUncached, val: u, sub: L.acctOfTotal(pct(u)), included: false },
+      { cls: "sw-cw", lbl: L.acctCacheWrite, val: cw, sub: L.acctOfTotal(pct(cw)), included: false },
+      {
+        cls: "sw-c", lbl: L.acctCached, val: c,
+        sub: `${L.acctOfTotal(pct(c))} · ${L.acctSavingsTag(escapeHtml(estimate(p, "savings_usd")))}`,
+        included: false,
+      },
+      { cls: "sw-o", lbl: L.acctOutput, val: o, sub: L.acctOfTotal(pct(o)), included: false },
+      {
+        cls: "", lbl: L.acctReasoning, val: r,
+        sub: `${L.acctOfOutput(reasPct)} · ${L.acctReasoningNote}`,
+        included: true,
+      },
+    ];
+    $("acctGrid").innerHTML = cards
+      .map(
+        (card) => `<div class="acct-card${card.included ? " is-included" : ""}">
+          <div class="acct-lbl">${card.cls ? `<span class="sw ${card.cls}"></span>` : ""}<span>${escapeHtml(card.lbl)}</span></div>
+          <div class="acct-val num">${fmtTok(card.val)}</div>
+          <div class="acct-exact num">${fmtInt(card.val)} ${escapeHtml(L.acctExactUnit)}</div>
+          <div class="acct-sub">${card.sub}</div>
+        </div>`
+      )
+      .join("");
+
+    const hitPct = (p.cache_hit_pct || 0).toFixed(1);
+    $("acctFormula").innerHTML = `
+      <span><strong>${escapeHtml(L.acctTotalFormulaLbl)}:</strong> <code>${fmtInt(u)} + ${fmtInt(cw)} + ${fmtInt(c)} + ${fmtInt(o)} = ${fmtInt(tot)}</code></span>
+      <span><strong>${escapeHtml(L.acctFreshFormulaLbl)}:</strong> <code>${fmtInt(u)} + ${fmtInt(cw)} + ${fmtInt(o)} = ${fmtInt(fresh)}</code></span>
+      <span><strong>${escapeHtml(L.acctCacheFormulaLbl)}:</strong> <code>${fmtInt(c)} / (${fmtInt(u)} + ${fmtInt(c)} + ${fmtInt(cw)}) = ${hitPct}%</code></span>
+    `;
+  }
+
   function renderDailyChart() {
     const d = state.data;
     const L = t();
@@ -660,10 +718,11 @@
     }
 
     $("outputBreakdown").innerHTML = `
-      <div class="meter-row"><span>${L.meterUncached}</span><strong class="num">${fmtTok(p.uncached)}</strong></div>
-      <div class="meter-row"><span>${L.meterCached}</span><strong class="num">${fmtTok(p.cached)}</strong></div>
-      <div class="meter-row"><span>${L.meterOutput}</span><strong class="num">${fmtTok(p.output)}</strong></div>
-      <div class="meter-row"><span>${L.meterReasoning}</span><strong class="num">${fmtTok(p.reasoning)} (${p.reas_pct.toFixed(1)}%)</strong></div>
+      <div class="meter-row"><span>${L.meterUncached}</span><strong class="num">${fmtTok(p.uncached || 0)}</strong></div>
+      <div class="meter-row"><span>${L.meterCacheWrite}</span><strong class="num">${fmtTok(p.cache_write || 0)}</strong></div>
+      <div class="meter-row"><span>${L.meterCached}</span><strong class="num">${fmtTok(p.cached || 0)}</strong></div>
+      <div class="meter-row"><span>${L.meterOutput}</span><strong class="num">${fmtTok(p.output || 0)}</strong></div>
+      <div class="meter-row"><span>${L.meterReasoning}</span><strong class="num">${fmtTok(p.reasoning || 0)} (${(p.reas_pct || 0).toFixed(1)}%)</strong></div>
     `;
   }
 
@@ -718,6 +777,7 @@
 
     if (!rows.length) {
       $("projectsBody").innerHTML = `<tr><td colspan="7" class="empty-cell">${L.projectsEmpty}</td></tr>`;
+      if ($("projectsFoot")) $("projectsFoot").innerHTML = "";
       return;
     }
 
@@ -739,6 +799,17 @@
         </tr>`;
       })
       .join("");
+    if ($("projectsFoot")) {
+      $("projectsFoot").innerHTML = `<tr>
+        <td>${escapeHtml(L.colTotalsRow)}</td>
+        <td>—</td>
+        <td class="num">${fmtInt(p.calls)}</td>
+        <td class="num">${fmtInt(p.sessions)}</td>
+        <td class="num">100.0%</td>
+        <td class="num">${fmtTok(p[k])}</td>
+        <td class="num">${estimate(p)}</td>
+      </tr>`;
+    }
   }
 
   function renderModels() {
@@ -765,7 +836,8 @@
     });
 
     if (!rows.length) {
-      $("modelsBody").innerHTML = `<tr><td colspan="8" class="empty-cell">${L.noCallsPeriod}</td></tr>`;
+      $("modelsBody").innerHTML = `<tr><td colspan="11" class="empty-cell">${L.noCallsPeriod}</td></tr>`;
+      if ($("modelsFoot")) $("modelsFoot").innerHTML = "";
       return;
     }
 
@@ -777,14 +849,32 @@
           <td><span class="model-id">${escapeHtml(m.model)}</span>${providerBadge(m.provider)}</td>
           <td class="num">${fmtInt(m.calls)}</td>
           <td><span class="num">${pct.toFixed(1)}%</span><span class="share-track"><span class="share-fill" style="width:${Math.min(100, pct)}%;background:${barCol}"></span></span></td>
-          <td class="num">${fmtTok(m.uncached)}</td>
-          <td class="num">${fmtTok(m.cached)}</td>
-          <td class="num">${fmtTok(m.output)} <span style="color:var(--ink-2);font-size:11px">(${fmtTok(m.reasoning)})</span></td>
-          <td class="num">${m.cache_hit_pct.toFixed(1)}%</td>
+          <td class="num">${fmtTok(m.uncached || 0)}</td>
+          <td class="num">${fmtTok(m.cache_write || 0)}</td>
+          <td class="num">${fmtTok(m.cached || 0)}</td>
+          <td class="num">${fmtTok(m.output || 0)} <span style="color:var(--ink-2);font-size:11px">(${fmtTok(m.reasoning || 0)})</span></td>
+          <td class="num">${fmtTok(m.fresh_io || 0)}</td>
+          <td class="num">${fmtTok(m.total_all || 0)}</td>
+          <td class="num">${(m.cache_hit_pct || 0).toFixed(1)}%</td>
           <td class="num">${estimate(m)}</td>
         </tr>`;
       })
       .join("");
+    if ($("modelsFoot")) {
+      $("modelsFoot").innerHTML = `<tr>
+        <td>${escapeHtml(L.colTotalsRow)} (${fmtInt(rows.length)})</td>
+        <td class="num">${fmtInt(p.calls)}</td>
+        <td class="num">100.0%</td>
+        <td class="num">${fmtTok(p.uncached || 0)}</td>
+        <td class="num">${fmtTok(p.cache_write || 0)}</td>
+        <td class="num">${fmtTok(p.cached || 0)}</td>
+        <td class="num">${fmtTok(p.output || 0)} <span style="color:var(--ink-2);font-size:11px">(${fmtTok(p.reasoning || 0)})</span></td>
+        <td class="num">${fmtTok(p.fresh_io || 0)}</td>
+        <td class="num">${fmtTok(p.total_all || 0)}</td>
+        <td class="num">${(p.cache_hit_pct || 0).toFixed(1)}%</td>
+        <td class="num">${estimate(p)}</td>
+      </tr>`;
+    }
   }
 
   function renderSessions() {
@@ -817,6 +907,7 @@
 
     if (!rows.length) {
       $("sessionsBody").innerHTML = `<tr><td colspan="9" class="empty-cell">${q ? L.noSearchMatches : L.noSessionsPeriod}</td></tr>`;
+      if ($("sessionsFoot")) $("sessionsFoot").innerHTML = "";
       return;
     }
 
@@ -838,6 +929,20 @@
         </tr>`;
       })
       .join("");
+    if ($("sessionsFoot")) {
+      const fCalls = rows.reduce((acc, s) => acc + (s.calls || 0), 0);
+      const fTot = rows.reduce((acc, s) => acc + (s.total_all || 0), 0);
+      const fFresh = rows.reduce((acc, s) => acc + (s.fresh_io || 0), 0);
+      $("sessionsFoot").innerHTML = `<tr>
+        <td>${escapeHtml(L.colTotalsRow)} (${fmtInt(rows.length)})</td>
+        <td>—</td><td>—</td><td>—</td>
+        <td class="num">${fmtInt(fCalls)}</td>
+        <td class="num">${fmtTok(fTot)}</td>
+        <td class="num">${fmtTok(fFresh)}</td>
+        <td class="num">—</td>
+        <td class="num">—</td>
+      </tr>`;
+    }
   }
 
   function renderAll() {
@@ -847,6 +952,7 @@
     renderProviderBar();
     renderLedger();
     renderBurnStrip();
+    renderAccounting();
     renderDailyChart();
     renderHourlyChart();
     renderSources();
@@ -863,9 +969,13 @@
     const p = d.periods[pKey];
     const k = state.mode === "total" ? "total_all" : "fresh_io";
     const dir = state.lang === "ar" ? "rtl" : "ltr";
-    const models = (d.models[pKey] || []).slice(0, 12);
-    const projects = (d.projects?.[pKey] || []).slice(0, 10);
+    const models = (d.models[pKey] || []).slice(0, 20);
+    const sources = d.sources?.[pKey] || [];
+    const projects = (d.projects?.[pKey] || []).slice(0, 12);
+    const sessions = [...(d.sessions?.[pKey] || [])].sort((a, b) => (b[k] || 0) - (a[k] || 0)).slice(0, 10);
     const denom = Math.max(1, p[k]);
+    const totAll = (p.uncached || 0) + (p.cache_write || 0) + (p.cached || 0) + (p.output || 0);
+    const totDenom = Math.max(1, totAll);
     const b5 = d.burn_rate?.last_5h || { total_all: 0, fresh_io: 0, calls: 0 };
     const b24 = d.burn_rate?.last_24h || { total_all: 0, fresh_io: 0, calls: 0 };
     const daily = d.daily || [];
@@ -873,20 +983,43 @@
     const barW = daily.length ? Math.max(6, Math.floor(660 / daily.length) - 3) : 20;
     const bars = daily.map((row, i) => {
       const val = row[k] || 0;
-      const h = Math.round((val / maxDay) * 90);
+      const h = Math.round((val / maxDay) * 86);
       const x = 10 + i * (barW + 3);
-      return `<rect x="${x}" y="${100 - h}" width="${barW}" height="${Math.max(1, h)}" rx="2" fill="#1d4ed8"/>`;
+      return `<rect x="${x}" y="${96 - h}" width="${barW}" height="${Math.max(1, h)}" rx="2" fill="#1d4ed8"/>`;
     }).join("");
     const svgW = Math.max(240, 20 + daily.length * (barW + 3));
+
+    const acctSegs = [
+      ["#2563eb", p.uncached || 0],
+      ["#7c3aed", p.cache_write || 0],
+      ["#0d9488", p.cached || 0],
+      ["#d97706", p.output || 0],
+    ].filter(([, v]) => v > 0).map(([col, v]) => `<span style="display:block;height:100%;background:${col};width:${((v / totDenom) * 100).toFixed(2)}%"></span>`).join("");
 
     const modelRows = models.map((m) => `<tr>
       <td style="font-family:monospace;direction:ltr">${escapeHtml(m.model)}</td>
       <td>${escapeHtml(providerLabel(m.provider))}</td>
       <td class="num">${fmtInt(m.calls)}</td>
-      <td class="num">${fmtTok(m[k])}</td>
-      <td class="num">${((m[k] / denom) * 100).toFixed(1)}%</td>
-      <td class="num">${m.cache_hit_pct.toFixed(1)}%</td>
+      <td class="num">${fmtTok(m.uncached || 0)}</td>
+      <td class="num">${fmtTok(m.cache_write || 0)}</td>
+      <td class="num">${fmtTok(m.cached || 0)}</td>
+      <td class="num">${fmtTok(m.output || 0)} (${fmtTok(m.reasoning || 0)})</td>
+      <td class="num">${fmtTok(m.fresh_io || 0)}</td>
+      <td class="num">${fmtTok(m.total_all || 0)}</td>
+      <td class="num">${(m.cache_hit_pct || 0).toFixed(1)}%</td>
       <td class="num">${escapeHtml(estimate(m))}</td>
+    </tr>`).join("");
+
+    const sourceRows = sources.map((s) => `<tr>
+      <td>${escapeHtml(srcLabel(s.source))}</td>
+      <td class="num">${fmtInt(s.sessions)}</td>
+      <td class="num">${fmtInt(s.calls)}</td>
+      <td class="num">${fmtTok(s.uncached || 0)}</td>
+      <td class="num">${fmtTok(s.cache_write || 0)}</td>
+      <td class="num">${fmtTok(s.cached || 0)}</td>
+      <td class="num">${fmtTok(s.output || 0)}</td>
+      <td class="num">${fmtTok(s[k] || 0)}</td>
+      <td class="num">${escapeHtml(estimate(s))}</td>
     </tr>`).join("");
 
     const projectRows = projects.map((pr) => `<tr>
@@ -898,6 +1031,18 @@
       <td class="num">${escapeHtml(estimate(pr))}</td>
     </tr>`).join("");
 
+    const sessionRows = sessions.map((s) => `<tr>
+      <td class="num">${escapeHtml(s.session)}${s.project ? ` (${escapeHtml(s.project)})` : ""}</td>
+      <td>${escapeHtml(srcLabel(s.source))}</td>
+      <td class="num">${fmtInt(s.calls)}</td>
+      <td class="num">${fmtTok(s.total_all)}</td>
+      <td class="num">${fmtTok(s.fresh_io)}</td>
+      <td class="num">${(s.cache_hit_pct || 0).toFixed(1)}%</td>
+      <td class="num">${escapeHtml(estimate(s))}</td>
+    </tr>`).join("");
+
+    const methodList = (L.htmlMethodologyBody || []).map((line) => `<li>${escapeHtml(line)}</li>`).join("");
+
     return `<!DOCTYPE html>
 <html lang="${state.lang}" dir="${dir}">
 <head>
@@ -905,25 +1050,33 @@
 <title>${escapeHtml(L.pageTitle)} — ${escapeHtml(periodTitle())}</title>
 <style>
   * { box-sizing: border-box; }
-  body { margin: 0; padding: 24px; font-family: "Segoe UI", Tahoma, sans-serif; color: #0e1726; background: #fff; font-size: 12px; line-height: 1.45; }
-  .wrap { max-width: 900px; margin: 0 auto; }
-  .hdr { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0e1726; padding-bottom: 12px; margin-bottom: 16px; gap: 16px; }
-  h1 { margin: 0; font-size: 22px; }
-  .sub { color: #516076; font-size: 11.5px; margin-top: 2px; }
+  body { margin: 0; padding: 20px; font-family: "Segoe UI", Tahoma, sans-serif; color: #0e1726; background: #fff; font-size: 11px; line-height: 1.4; }
+  .wrap { max-width: 960px; margin: 0 auto; }
+  .hdr { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0e1726; padding-bottom: 10px; margin-bottom: 12px; gap: 16px; }
+  h1 { margin: 0; font-size: 21px; }
+  .sub { color: #516076; font-size: 11px; margin-top: 2px; }
   .print-btn { padding: 6px 12px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; cursor: pointer; font-weight: 600; }
-  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px; }
-  .kpi { border: 1px solid #dce2ea; border-radius: 6px; padding: 10px 12px; }
-  .lbl { color: #516076; font-size: 11px; }
-  .val { font-size: 20px; font-weight: 700; margin-top: 2px; }
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+  .kpi { border: 1px solid #dce2ea; border-radius: 6px; padding: 8px 10px; }
+  .lbl { color: #516076; font-size: 10px; }
+  .val { font-size: 18px; font-weight: 700; margin-top: 2px; }
   .num { font-family: Consolas, monospace; font-variant-numeric: tabular-nums; direction: ltr; unicode-bidi: isolate; }
-  .sec { margin-top: 16px; }
-  h2 { font-size: 13.5px; margin: 0 0 8px; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; }
-  table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
-  th, td { text-align: start; padding: 5px 8px; border-bottom: 1px solid #e2e8f0; }
+  .sec { margin-top: 12px; }
+  h2 { font-size: 12.5px; margin: 0 0 6px; border-bottom: 1px solid #e2e8f0; padding-bottom: 3px; }
+  .bar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: #edf1f5; margin-bottom: 8px; }
+  .acct { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-bottom: 6px; }
+  .ac { border: 1px solid #dce2ea; border-radius: 5px; padding: 6px 8px; background: #f8fafc; }
+  .ac.inc { background: #fff; border-style: dashed; }
+  .formula { font-size: 10.5px; color: #334155; display: flex; flex-wrap: wrap; gap: 6px 16px; }
+  code { font-family: Consolas, monospace; background: #f1f5f9; padding: 1px 4px; border-radius: 3px; direction: ltr; unicode-bidi: isolate; }
+  table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+  th, td { text-align: start; padding: 4px 6px; border-bottom: 1px solid #e2e8f0; white-space: nowrap; }
   th { color: #516076; font-weight: 600; }
-  .burn { display: flex; gap: 20px; margin-bottom: 12px; font-size: 11.5px; color: #334155; }
-  .foot { margin-top: 18px; padding-top: 8px; border-top: 1px solid #dce2ea; font-size: 10.5px; color: #64748b; }
-  @media print { .print-btn { display: none; } body { padding: 8px; } }
+  tfoot td { font-weight: 700; background: #f8fafc; border-top: 1px solid #cbd5e1; }
+  .method { margin-top: 12px; padding: 8px 12px; border: 1px solid #dce2ea; border-radius: 6px; background: #f8fafc; font-size: 10px; color: #334155; }
+  .method ul { margin: 4px 0 0; padding-inline-start: 16px; }
+  .foot { margin-top: 12px; padding-top: 6px; border-top: 1px solid #dce2ea; font-size: 10px; color: #64748b; }
+  @media print { .print-btn { display: none; } body { padding: 6px; } .sec, .method { break-inside: avoid; } }
 </style>
 </head>
 <body>
@@ -946,17 +1099,41 @@
     <div class="kpi"><div class="lbl">${escapeHtml(L.burn5hTitle)} / 24h</div><div class="val num">${fmtTok(b5[k])} / ${fmtTok(b24[k])}</div><div class="sub">${fmtInt(b5.calls)} / ${fmtInt(b24.calls)} ${escapeHtml(L.colCalls)}</div></div>
   </div>
   <div class="sec">
+    <h2>${escapeHtml(L.acctTitle)}</h2>
+    <div class="bar">${acctSegs}</div>
+    <div class="acct">
+      <div class="ac"><div class="lbl">${escapeHtml(L.acctUncached)}</div><div class="val num" style="font-size:14px">${fmtInt(p.uncached || 0)}</div></div>
+      <div class="ac"><div class="lbl">${escapeHtml(L.acctCacheWrite)}</div><div class="val num" style="font-size:14px">${fmtInt(p.cache_write || 0)}</div></div>
+      <div class="ac"><div class="lbl">${escapeHtml(L.acctCached)}</div><div class="val num" style="font-size:14px">${fmtInt(p.cached || 0)}</div></div>
+      <div class="ac"><div class="lbl">${escapeHtml(L.acctOutput)}</div><div class="val num" style="font-size:14px">${fmtInt(p.output || 0)}</div></div>
+      <div class="ac inc"><div class="lbl">${escapeHtml(L.acctReasoning)}</div><div class="val num" style="font-size:14px">${fmtInt(p.reasoning || 0)}</div><div class="lbl">${escapeHtml(L.acctReasoningNote)}</div></div>
+    </div>
+    <div class="formula">
+      <span><strong>${escapeHtml(L.acctTotalFormulaLbl)}:</strong> <code>${fmtInt(p.uncached || 0)} + ${fmtInt(p.cache_write || 0)} + ${fmtInt(p.cached || 0)} + ${fmtInt(p.output || 0)} = ${fmtInt(totAll)}</code></span>
+      <span><strong>${escapeHtml(L.acctFreshFormulaLbl)}:</strong> <code>${fmtInt(p.uncached || 0)} + ${fmtInt(p.cache_write || 0)} + ${fmtInt(p.output || 0)} = ${fmtInt(p.fresh_io || 0)}</code></span>
+    </div>
+  </div>
+  <div class="sec">
     <h2>${escapeHtml(L.dailyTitleBase)} (${escapeHtml(d.window_start)} – ${escapeHtml(d.today)})</h2>
-    <svg viewBox="0 0 ${svgW} 106" style="width:100%;max-height:110px;border:1px solid #e2e8f0;border-radius:6px;background:#f8fafc">${bars}</svg>
+    <svg viewBox="0 0 ${svgW} 102" style="width:100%;max-height:98px;border:1px solid #e2e8f0;border-radius:6px;background:#f8fafc">${bars}</svg>
   </div>
   <div class="sec">
     <h2>${escapeHtml(L.modelsTitle)}</h2>
-    <table><thead><tr><th>${escapeHtml(L.colModel)}</th><th>${escapeHtml(L.providerAria)}</th><th>${escapeHtml(L.colCalls)}</th><th>${escapeHtml(L.projectColTokens)}</th><th>${escapeHtml(L.colShare)}</th><th>${escapeHtml(L.colCachePct)}</th><th>${escapeHtml(L.colCost)}</th></tr></thead><tbody>${modelRows || `<tr><td colspan="7">${escapeHtml(L.noCallsPeriod)}</td></tr>`}</tbody></table>
+    <table><thead><tr><th>${escapeHtml(L.colModel)}</th><th>${escapeHtml(L.providerAria)}</th><th>${escapeHtml(L.colCalls)}</th><th>${escapeHtml(L.colUncached)}</th><th>${escapeHtml(L.colCacheWrite)}</th><th>${escapeHtml(L.colCached)}</th><th>${escapeHtml(L.colOutput)}</th><th>${escapeHtml(L.colFresh)}</th><th>${escapeHtml(L.colTotal)}</th><th>${escapeHtml(L.colCachePct)}</th><th>${escapeHtml(L.colCost)}</th></tr></thead><tbody>${modelRows || `<tr><td colspan="11">${escapeHtml(L.noCallsPeriod)}</td></tr>`}</tbody><tfoot><tr><td>${escapeHtml(L.colTotalsRow)}</td><td>—</td><td class="num">${fmtInt(p.calls)}</td><td class="num">${fmtTok(p.uncached || 0)}</td><td class="num">${fmtTok(p.cache_write || 0)}</td><td class="num">${fmtTok(p.cached || 0)}</td><td class="num">${fmtTok(p.output || 0)} (${fmtTok(p.reasoning || 0)})</td><td class="num">${fmtTok(p.fresh_io || 0)}</td><td class="num">${fmtTok(p.total_all || 0)}</td><td class="num">${p.cache_hit_pct.toFixed(1)}%</td><td class="num">${escapeHtml(estimate(p))}</td></tr></tfoot></table>
+  </div>
+  <div class="sec">
+    <h2>${escapeHtml(L.sourcesTitle)}</h2>
+    <table><thead><tr><th>${escapeHtml(L.colSource)}</th><th>${escapeHtml(L.projectColSessions)}</th><th>${escapeHtml(L.colCalls)}</th><th>${escapeHtml(L.colUncached)}</th><th>${escapeHtml(L.colCacheWrite)}</th><th>${escapeHtml(L.colCached)}</th><th>${escapeHtml(L.colOutput)}</th><th>${escapeHtml(L.projectColTokens)}</th><th>${escapeHtml(L.colCost)}</th></tr></thead><tbody>${sourceRows || `<tr><td colspan="9">${escapeHtml(L.noDataPeriod)}</td></tr>`}</tbody></table>
   </div>
   <div class="sec">
     <h2>${escapeHtml(L.projectsTitle)}</h2>
     <table><thead><tr><th>${escapeHtml(L.projectColName)}</th><th>${escapeHtml(L.projectColAgents)}</th><th>${escapeHtml(L.projectColCalls)}</th><th>${escapeHtml(L.projectColTokens)}</th><th>${escapeHtml(L.projectColShare)}</th><th>${escapeHtml(L.projectColCost)}</th></tr></thead><tbody>${projectRows || `<tr><td colspan="6">${escapeHtml(L.projectsEmpty)}</td></tr>`}</tbody></table>
   </div>
+  <div class="sec">
+    <h2>${escapeHtml(L.sessionsTitle)}</h2>
+    <table><thead><tr><th>${escapeHtml(L.colSession)}</th><th>${escapeHtml(L.colSource)}</th><th>${escapeHtml(L.colCalls)}</th><th>${escapeHtml(L.colTotal)}</th><th>${escapeHtml(L.colFresh)}</th><th>${escapeHtml(L.colCachePct)}</th><th>${escapeHtml(L.colCost)}</th></tr></thead><tbody>${sessionRows || `<tr><td colspan="7">${escapeHtml(L.noSessionsPeriod)}</td></tr>`}</tbody></table>
+  </div>
+  <div class="method"><strong>${escapeHtml(L.htmlMethodologyTitle)}</strong><ul>${methodList}</ul></div>
   <div class="foot">* ${escapeHtml(pricingNote(d))}. ${escapeHtml(L.footerDisclaimer)}</div>
 </div>
 </body>
@@ -989,10 +1166,14 @@
     const p = d.periods[PERIOD_TO_KEY[state.period]];
     const tokens = state.mode === "total" ? p.total_all : p.fresh_io;
     const days = state.period === "today" || state.period === "yesterday" ? 1 : d.window_days;
+    const breakdownLine = state.mode === "total"
+      ? `${L.acctUncached}: ${fmtInt(p.uncached || 0)} | ${L.acctCacheWrite}: ${fmtInt(p.cache_write || 0)} | ${L.acctCached}: ${fmtInt(p.cached || 0)} | ${L.acctOutput}: ${fmtInt(p.output || 0)} | ${L.acctReasoning}: ${fmtInt(p.reasoning || 0)} (${L.acctReasoningNote})`
+      : `${L.acctUncached}: ${fmtInt(p.uncached || 0)} | ${L.acctCacheWrite}: ${fmtInt(p.cache_write || 0)} | ${L.acctOutput}: ${fmtInt(p.output || 0)} | ${L.acctReasoning}: ${fmtInt(p.reasoning || 0)} (${L.acctReasoningNote})`;
     const text = [
       `AiUsesReport (${d.generated_at} ${d.tz_label})`,
       `${periodTitle()} | ${providerLabel(d.provider_filter)} | ${metricName()}`,
       L.copyCalls(fmtInt(tokens), fmtInt(p.calls), fmtInt(p.sessions), p.cache_hit_pct.toFixed(1)),
+      breakdownLine,
       days > 1 ? L.copyAvgMulti(fmtInt(tokens / days)) : L.copyAvgSingle(fmtInt(tokens / Math.max(1, p.active_hours))),
       L.copyCost(estimate(p), estimate(p, "savings_usd"), pricingNote(d)),
       ...(p.unpriced_calls ? [L.copyUnpriced(fmtInt(p.unpriced_calls))] : []),

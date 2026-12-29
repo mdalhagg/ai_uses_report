@@ -277,3 +277,33 @@ test("main provider bar displays and filters Antigravity, Codex, Claude Code, an
   assert.equal(ids.providerSelect.value, "deepseek");
   assert.match(pending[1].url, /provider=deepseek/);
 });
+
+test("detailed accounting breakdown, cache_write, table totals, and methodology render correctly", async () => {
+  const { ids, pending, copied, window } = dashboard();
+  const exported = [];
+  window.__AIUSES_EXPORT_HTML__ = async (content, filename) => exported.push({ content, filename });
+  const data = stats("all", 7, {
+    uncached: 100, cache_write: 50, cached: 400, output: 80, reasoning: 20,
+    total_all: 630, fresh_io: 230, cache_hit_pct: 72.7, reas_pct: 25.0,
+  }, [session("s1", { calls: 2, total_all: 630, fresh_io: 230, cache_hit_pct: 72.7 })]);
+  pending[0].reply(data);
+  await settle();
+
+  assert.match(ids.acctFormula.innerHTML, /100 \+ 50 \+ 400 \+ 80 = 630/);
+  assert.match(ids.acctFormula.innerHTML, /100 \+ 50 \+ 80 = 230/);
+  assert.match(ids.acctGrid.innerHTML, /غير مكرّر/);
+  assert.match(ids.outputBreakdown.innerHTML, /50/);
+  assert.match(ids.modelsFoot.innerHTML, /630/);
+  assert.match(ids.modelsFoot.innerHTML, /230/);
+  assert.match(ids.sessionsFoot.innerHTML, /630/);
+
+  await ids.copyBtn.click();
+  assert.match(copied[0], /50/);
+  assert.match(copied[0], /630/);
+
+  await ids.htmlReportBtn.click();
+  assert.match(exported[0].content, /100 \+ 50 \+ 400 \+ 80 = 630/);
+  assert.match(exported[0].content, /منهجية الاحتساب/);
+  assert.match(exported[0].content, /<td>Codex<\/td>/);
+  assert.match(exported[0].content, /s1/);
+});
